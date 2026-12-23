@@ -38,10 +38,14 @@ pub fn CharactersPage() -> impl IntoView {
     let confirm = use_confirm();
 
     let version = RwSignal::new(0u32);
-    let characters_res = Resource::new(
-        move || version.get(),
-        |_| async move { list_characters().await },
-    );
+    // LocalResource (not a server-streamed `Resource`): the page renders the
+    // same skeleton on the server and during client hydration, then the browser
+    // loads the characters. This avoids a hydration mismatch where the client
+    // re-rendered the Suspense fallback against a server-streamed boundary.
+    let characters_res = LocalResource::new(move || {
+        let _ = version.get();
+        async move { list_characters().await }
+    });
 
     // Fetch recent sessions ONCE for the whole page instead of firing an N+1
     // request per character card (or re-firing on every search keystroke).
@@ -493,15 +497,11 @@ pub fn CharactersPage() -> impl IntoView {
                     <div>
                         <div class="flex items-center gap-2.5">
                             <h1 class="text-2xl font-bold tracking-tight sm:text-3xl">"Characters"</h1>
-                            <Transition>
-                                {move || Suspend::new(async move {
-                                    characters_res.await.ok().filter(|l| !l.is_empty()).map(|l| view! {
-                                        <span class="rounded-full bg-primary/12 px-2.5 py-0.5 text-xs font-semibold text-primary tabular-nums">
-                                            {l.len()}
-                                        </span>
-                                    })
-                                })}
-                            </Transition>
+                            {move || characters_res.get().and_then(|r| r.ok()).filter(|l| !l.is_empty()).map(|l| view! {
+                                <span class="rounded-full bg-primary/12 px-2.5 py-0.5 text-xs font-semibold text-primary tabular-nums">
+                                    {l.len()}
+                                </span>
+                            })}
                         </div>
                         <p class="mt-1 text-sm text-muted-foreground">
                             "Create and manage the personas you chat with."
@@ -564,13 +564,12 @@ pub fn CharactersPage() -> impl IntoView {
                     </div>
                 </header>
 
-                <Transition fallback=|| view! { <CharactersSkeleton /> }>
-                    {move || Suspend::new(async move {
-                        match characters_res.await {
-                            Ok(list) if list.is_empty() => view! {
-                                <CharactersEmpty on_create=open_create on_import=trigger_import />
-                            }.into_any(),
-                            Ok(list) => {
+                {move || match characters_res.get() {
+                    None => view! { <CharactersSkeleton /> }.into_any(),
+                    Some(Ok(list)) if list.is_empty() => view! {
+                        <CharactersEmpty on_create=open_create on_import=trigger_import />
+                    }.into_any(),
+                    Some(Ok(list)) => {
                                 let all = StoredValue::new(list);
                                 let filtered = Memo::new(move |_| {
                                     let q = query.get().trim().to_lowercase();
@@ -629,7 +628,7 @@ pub fn CharactersPage() -> impl IntoView {
                                     </Show>
                                 }.into_any()
                             }
-                            Err(e) => view! {
+                            Some(Err(e)) => view! {
                                 <div role="alert" class="rounded-2xl border border-destructive/30 bg-destructive/8 p-5">
                                     <h2 class="text-sm font-semibold text-destructive">"Couldn't load characters"</h2>
                                     <p class="mt-1 break-words text-sm text-muted-foreground">{e.to_string()}</p>
@@ -642,9 +641,7 @@ pub fn CharactersPage() -> impl IntoView {
                                     </button>
                                 </div>
                             }.into_any(),
-                        }
-                    })}
-                </Transition>
+                        }}
             </div>
 
             // ---- Create / edit dialog ----
