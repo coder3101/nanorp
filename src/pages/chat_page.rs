@@ -669,11 +669,9 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
         >
             <div class="flex h-full min-h-0 flex-col bg-background">
                 <ChatHeader
-                    session_id=sid
                     character=Signal::derive(move || character.get())
                     selected_provider=selected_provider
                     selected_model=selected_model
-                    enabled_prop_ids=enabled_prop_ids
                     preferred_model=preferred_model
                     is_generating=is_generating
                     has_any_provider=has_any_provider
@@ -703,14 +701,14 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
 
                 // Helpful guidance when no providers are configured yet.
                 <Show when=move || has_any_provider.get() == Some(false)>
-                    <div class="border-t border-border bg-card/80 px-4 py-2.5 text-xs">
-                        <div class="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2">
+                    <div class="px-2.5 pb-1 sm:px-5">
+                        <div class="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-border/80 bg-card/90 px-3.5 py-2.5 text-xs shadow-xs backdrop-blur-md">
                             <span class="text-muted-foreground">
                                 "No model provider configured yet. Add Ollama or an OpenAI-compatible API to start chatting."
                             </span>
                             <A
                                 href="/settings"
-                                attr:class="inline-flex h-8 shrink-0 items-center rounded-lg bg-primary px-3 font-medium text-primary-foreground no-underline hover:bg-primary/90"
+                                attr:class="inline-flex h-8 shrink-0 items-center rounded-full bg-primary px-3.5 font-semibold text-primary-foreground no-underline shadow-xs transition-all hover:brightness-110"
                             >
                                 "Add provider"
                             </A>
@@ -719,12 +717,12 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                 </Show>
 
                 <Show when=move || history_error.get().is_some()>
-                    <div class="border-t border-destructive/30 bg-destructive/10 px-4 py-2 text-xs" role="alert">
-                        <div class="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2">
+                    <div class="px-2.5 pb-1 sm:px-5" role="alert">
+                        <div class="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 rounded-2xl border border-destructive/30 bg-destructive/10 px-3.5 py-2 text-xs shadow-xs backdrop-blur-md">
                             <span class="font-medium text-destructive">"Couldn't refresh conversation history."</span>
                             <button
                                 type="button"
-                                class="min-h-8 rounded-lg border border-destructive/30 bg-background px-3 font-medium text-foreground hover:bg-accent"
+                                class="inline-flex h-7 items-center rounded-full border border-destructive/30 bg-background px-3 font-medium text-foreground transition-colors hover:bg-accent"
                                 on:click=move |_| reload_history.run(())
                             >
                                 "Retry"
@@ -752,22 +750,22 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                         view! {
                             <Show when=move || failed || stopped>
                                 <div
-                                    class=format!(
-                                        "border-t px-4 py-2 text-xs {}",
+                                    class="px-2.5 pb-1 sm:px-5 animate-fade-in"
+                                    role=move || if failed { "alert" } else { "status" }
+                                >
+                                    <div class=format!(
+                                        "mx-auto flex max-w-3xl items-center gap-2 rounded-2xl border px-3.5 py-2 text-xs shadow-xs backdrop-blur-md {}",
                                         if failed {
                                             "border-destructive/30 bg-destructive/10 text-destructive"
                                         } else {
-                                            "border-border bg-muted/50 text-muted-foreground"
+                                            "border-border/80 bg-card/90 text-muted-foreground"
                                         }
-                                    )
-                                    role=move || if failed { "alert" } else { "status" }
-                                >
-                                    <div class="mx-auto flex max-w-3xl items-center gap-2">
-                                        <span class="min-w-0 flex-1 break-words py-1 font-medium">{message.clone()}</span>
+                                    )>
+                                        <span class="min-w-0 flex-1 break-words py-0.5 font-medium">{message.clone()}</span>
                                         <Show when=move || failed && tools_unsupported && can_retry_regen.get()>
                                             <button
                                                 type="button"
-                                                class="min-h-8 shrink-0 rounded-lg bg-primary px-3 font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
+                                                class="inline-flex h-7 shrink-0 items-center rounded-full bg-primary px-3 font-semibold text-primary-foreground shadow-xs transition-all hover:brightness-110"
                                                 on:click=move |_| disable_props_and_retry.run(())
                                             >
                                                 "Disable Props & Retry"
@@ -776,7 +774,7 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                                         <Show when=move || failed && !tools_unsupported && can_retry_regen.get()>
                                             <button
                                                 type="button"
-                                                class="min-h-8 shrink-0 rounded-lg border border-destructive/30 bg-background px-3 font-medium text-foreground transition-colors hover:bg-accent"
+                                                class="inline-flex h-7 shrink-0 items-center rounded-full border border-destructive/30 bg-background px-3 font-medium text-foreground transition-colors hover:bg-accent"
                                                 on:click=move |_| start_regeneration.run(())
                                             >
                                                 "Retry"
@@ -784,7 +782,7 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                                         </Show>
                                         <button
                                             type="button"
-                                            class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                                            class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                                             aria-label="Dismiss generation status"
                                             on:click=move |_| notice_dismissed.set(true)
                                         >
@@ -799,6 +797,8 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
 
                 <ChatInput
                     session_id=sid
+                    enabled_prop_ids=enabled_prop_ids
+                    character_name=Signal::derive(move || character.get().map(|c| c.name).unwrap_or_default())
                     on_send=send_message
                     on_stop=stop_generation
                     is_streaming=is_generating

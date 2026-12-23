@@ -1,4 +1,4 @@
-//! Per-chat Props toggle & selector pill mounted in `ChatHeader`.
+//! Per-chat Props toggle & selector pill mounted inside `ChatInput`'s composer toolbar.
 //! Props are optional per conversation so users can keep them off for models
 //! that don't support native tool calling.
 
@@ -74,13 +74,13 @@ pub fn PropsPicker(session_id: Uuid, enabled_prop_ids: RwSignal<Vec<Uuid>>) -> i
             class=move || {
                 let active = active_count.get() > 0;
                 if active {
-                    "inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border border-primary/35 \
-                     bg-primary/12 px-2 text-xs font-semibold text-primary transition-colors \
-                     hover:bg-primary/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-2.5"
+                    "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-primary/30 \
+                     bg-primary/10 px-2.5 text-xs font-semibold text-primary transition-all \
+                     hover:border-primary/45 hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 } else {
-                    "inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border border-input \
-                     bg-card px-2 text-xs font-medium text-muted-foreground transition-colors \
-                     hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-2.5"
+                    "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-transparent \
+                     bg-transparent px-2.5 text-xs font-medium text-muted-foreground transition-all \
+                     hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 }
             }
             title="Toggle visual Props for this chat (requires a tool-calling model)"
@@ -88,7 +88,7 @@ pub fn PropsPicker(session_id: Uuid, enabled_prop_ids: RwSignal<Vec<Uuid>>) -> i
             on:click=move |_| open.set(true)
         >
             {prop_icon("sparkles", 14)}
-            <span class="hidden sm:inline">"Props"</span>
+            <span>"Props"</span>
             <Show when=move || active_count.get() != 0>
                 <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground">
                     {move || active_count.get()}
@@ -103,11 +103,16 @@ pub fn PropsPicker(session_id: Uuid, enabled_prop_ids: RwSignal<Vec<Uuid>>) -> i
             compact=true
         >
             <div class="flex items-start justify-between gap-3">
-                <div>
-                    <h2 class="text-base font-bold tracking-tight">"Props for this chat"</h2>
-                    <p class="mt-0.5 text-xs text-muted-foreground">
-                        "Optional visual tools the model can call for scenes, dice rolls, status, and cards. Requires a model with tool calling."
-                    </p>
+                <div class="flex items-start gap-3">
+                    <span class="mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-500 to-sky-600 text-white shadow-xs">
+                        {prop_icon("sparkles", 16)}
+                    </span>
+                    <div>
+                        <h2 class="text-base font-bold tracking-tight">"Props for this chat"</h2>
+                        <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                            "Visual tools the model can call for scenes, dice rolls, effects, and live animated sketches."
+                        </p>
+                    </div>
                 </div>
                 <button
                     type="button"
@@ -119,7 +124,7 @@ pub fn PropsPicker(session_id: Uuid, enabled_prop_ids: RwSignal<Vec<Uuid>>) -> i
                 </button>
             </div>
 
-            <div class="mt-3.5 flex items-center justify-between gap-2 border-y border-border/80 py-2">
+            <div class="mt-3.5 flex items-center justify-between gap-2 border-y border-border/70 py-2">
                 <span class="text-xs font-medium text-muted-foreground">
                     {move || {
                         let count = active_count.get();
@@ -152,7 +157,7 @@ pub fn PropsPicker(session_id: Uuid, enabled_prop_ids: RwSignal<Vec<Uuid>>) -> i
                 </div>
             </div>
 
-            <div class="mt-3 max-h-[48dvh] space-y-1.5 overflow-y-auto pr-0.5">
+            <div class="mt-3 max-h-[48dvh] space-y-1.5 overflow-y-auto scroll-area pr-0.5">
                 <For
                     each=move || props_list.get()
                     key=|prop: &Prop| prop.id
@@ -173,7 +178,7 @@ pub fn PropsPicker(session_id: Uuid, enabled_prop_ids: RwSignal<Vec<Uuid>>) -> i
                                     if is_enabled.get() {
                                         "border-primary/40 bg-primary/[0.06]"
                                     } else {
-                                        "border-border/80 bg-card hover:bg-accent/60"
+                                        "border-border/75 bg-card hover:bg-accent/60"
                                     }
                                 )
                                 on:click=move |_| toggle_one.run(pid)
@@ -219,7 +224,7 @@ pub fn PropsPicker(session_id: Uuid, enabled_prop_ids: RwSignal<Vec<Uuid>>) -> i
                 </For>
             </div>
 
-            <div class="mt-4 flex items-center justify-between gap-2 border-t border-border/80 pt-3">
+            <div class="mt-4 flex items-center justify-between gap-2 border-t border-border/70 pt-3">
                 <button
                     type="button"
                     class="text-xs font-medium text-primary hover:underline"

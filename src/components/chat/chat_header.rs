@@ -1,6 +1,5 @@
 use crate::components::avatar::{gradient as avatar_gradient, initial};
 use crate::components::chat::model_selector::ModelSelector;
-use crate::components::chat::props_picker::PropsPicker;
 use crate::components::ui::classes::{BTN_OUTLINE, BTN_PRIMARY};
 use crate::components::ui::modal::Modal;
 use crate::components::ui::toast::use_toast;
@@ -11,11 +10,9 @@ use uuid::Uuid;
 
 #[component]
 pub fn ChatHeader(
-    session_id: Uuid,
     #[prop(into)] character: Signal<Option<Character>>,
     selected_provider: RwSignal<Option<Uuid>>,
     selected_model: RwSignal<Option<String>>,
-    enabled_prop_ids: RwSignal<Vec<Uuid>>,
     #[prop(optional, into)] preferred_model: MaybeProp<String>,
     #[prop(optional)] is_generating: Signal<bool>,
     #[prop(optional)] has_any_provider: Option<RwSignal<Option<bool>>>,
@@ -58,19 +55,24 @@ pub fn ChatHeader(
 
     let avatar = move || {
         let name = char_name();
+        let ring = if is_generating.get() {
+            "ring-2 ring-primary/50"
+        } else {
+            "ring-1 ring-border/70"
+        };
         match character.get().and_then(|c| c.avatar_path) {
             Some(rel) => view! {
                 <img
                     src=format!("/{rel}")
                     alt=""
-                    class="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-border/70 shadow-xs"
+                    class=format!("h-8 w-8 shrink-0 rounded-full object-cover shadow-xs transition-all sm:h-9 sm:w-9 {ring}")
                 />
             }
             .into_any(),
             None => view! {
                 <div class=format!(
-                    "flex h-9 w-9 shrink-0 items-center justify-center rounded-full \
-                     bg-gradient-to-br {} text-xs font-semibold text-white shadow-xs",
+                    "flex h-8 w-8 shrink-0 items-center justify-center rounded-full \
+                     bg-gradient-to-br {} text-xs font-semibold text-white shadow-xs transition-all sm:h-9 sm:w-9 {ring}",
                     avatar_gradient(&name)
                 )>
                     {initial(&name)}
@@ -82,19 +84,19 @@ pub fn ChatHeader(
 
     view! {
         <header class="sticky top-0 z-30 flex min-h-14 shrink-0 items-center justify-between gap-2 \
-                    border-b border-border/80 bg-background/85 px-2 pt-safe backdrop-blur-md sm:px-4">
-            <div class="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5">
+                    border-b border-border/50 bg-background/80 px-2.5 pt-safe backdrop-blur-xl sm:px-5">
+            <div class="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
                 {sidebar.map(|s| {
                     let open = s.open;
                     view! {
                         <button
                             type="button"
-                            class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl \
-                                   text-foreground transition-colors hover:bg-accent lg:hidden"
+                            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full \
+                                   text-muted-foreground transition-colors hover:bg-accent hover:text-foreground lg:hidden"
                             aria-label="Open menu"
                             on:click=move |_| open.set(true)
                         >
-                            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"
+                            <svg xmlns="http://www.w3.org/2000/svg" width="19" height="19" viewBox="0 0 24 24"
                                  fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
                                  stroke-linejoin="round" aria-hidden="true">
                                 <line x1="4" x2="20" y1="6" y2="6"/>
@@ -107,8 +109,8 @@ pub fn ChatHeader(
 
                 <button
                     type="button"
-                    class="flex min-w-0 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    title="View character details"
+                    class="group flex min-w-0 items-center gap-2.5 rounded-2xl py-1 pl-1 pr-2.5 text-left transition-colors hover:bg-accent/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    title="Character details & persona"
                     on:click=move |_| {
                         if character.get_untracked().is_some() {
                             info_open.set(true);
@@ -127,26 +129,46 @@ pub fn ChatHeader(
                         </Show>
                     </div>
                     <div class="min-w-0">
-                        <div class="flex items-center gap-1.5">
-                            <p class="truncate text-sm font-semibold leading-tight text-foreground">{char_name}</p>
-                            <Show when=move || is_generating.get()>
-                                <span class="hidden shrink-0 rounded-full bg-primary/12 px-1.5 py-0.5 text-[10px] font-medium text-primary sm:inline-flex">
-                                    "Replying"
-                                </span>
-                            </Show>
+                        <div class="flex items-center gap-1">
+                            <p class="truncate text-sm font-semibold leading-tight tracking-tight text-foreground">{char_name}</p>
+                            <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                width="13"
+                                height="13"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2.2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                class="shrink-0 text-muted-foreground/55 transition-colors group-hover:text-foreground"
+                                aria-hidden="true"
+                            >
+                                <path d="m6 9 6 6 6-6"/>
+                            </svg>
                         </div>
-                        {move || char_role().filter(|r| !r.trim().is_empty()).map(|role| view! {
-                            <p class="hidden truncate text-xs text-muted-foreground min-[420px]:block">{role}</p>
-                        })}
+                        <Show
+                            when=move || is_generating.get()
+                            fallback=move || {
+                                char_role().filter(|r| !r.trim().is_empty()).map(|role| view! {
+                                    <p class="hidden truncate text-[11px] leading-tight text-muted-foreground min-[420px]:block">{role}</p>
+                                })
+                            }
+                        >
+                            <p class="flex items-center gap-1 text-[11px] font-medium leading-tight text-primary">
+                                <span>"Writing"</span>
+                                <span class="inline-flex gap-0.5" aria-hidden="true">
+                                    <span class="h-1 w-1 animate-bounce rounded-full bg-primary [animation-delay:0ms]" />
+                                    <span class="h-1 w-1 animate-bounce rounded-full bg-primary [animation-delay:120ms]" />
+                                    <span class="h-1 w-1 animate-bounce rounded-full bg-primary [animation-delay:240ms]" />
+                                </span>
+                            </p>
+                        </Show>
                     </div>
                 </button>
             </div>
 
-            <div class="flex min-w-0 max-w-[58vw] shrink-0 items-center gap-1 sm:max-w-none sm:gap-2">
-                <PropsPicker
-                    session_id=session_id
-                    enabled_prop_ids=enabled_prop_ids
-                />
+            <div class="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
                 {match has_any_provider {
                     Some(sig) => view! {
                         <ModelSelector
@@ -164,6 +186,34 @@ pub fn ChatHeader(
                         />
                     }.into_any(),
                 }}
+
+                <Show when=move || character.get().is_some()>
+                    <button
+                        type="button"
+                        class="hidden h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border/70 \
+                               bg-card/85 text-muted-foreground shadow-xs backdrop-blur-sm transition-all \
+                               hover:border-border hover:bg-accent/70 hover:text-foreground disabled:opacity-50 \
+                               focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:inline-flex"
+                        title=move || format!("Start a new chat with {}", char_name())
+                        aria-label="Start new chat"
+                        disabled=move || starting_new.get()
+                        on:click=move |_| start_new_chat.run(())
+                    >
+                        <Show
+                            when=move || starting_new.get()
+                            fallback=|| view! {
+                                <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                                    <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>
+                                </svg>
+                            }
+                        >
+                            <svg class="h-4 w-4 animate-spin" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                                <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
+                            </svg>
+                        </Show>
+                    </button>
+                </Show>
             </div>
 
             // Character info modal
