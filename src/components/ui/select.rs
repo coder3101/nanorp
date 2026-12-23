@@ -46,48 +46,65 @@ pub fn Select(
         }
     };
 
-    let base = "flex h-10 w-full items-center justify-between whitespace-nowrap \
-                rounded-md border border-input bg-background px-3 py-2 text-sm \
-                shadow-sm ring-offset-background placeholder:text-muted-foreground \
-                focus:outline-none focus:ring-1 focus:ring-ring \
+    let base = "flex h-10 w-full appearance-none items-center justify-between whitespace-nowrap \
+                rounded-xl border border-input bg-background pl-3.5 pr-9 py-2 text-sm \
+                shadow-xs transition-all hover:border-muted-foreground/40 \
+                focus-visible:outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 \
                 disabled:cursor-not-allowed disabled:opacity-50 \
-                [&>option]:bg-background";
+                [&>option]:bg-popover [&>option]:text-popover-foreground";
     let classes = move || {
         let extra = class.get().unwrap_or_default();
         format!("{} {}", base, extra)
     };
 
-    let placeholder_text = placeholder.get().unwrap_or_default();
+    let placeholder_text = placeholder.get_untracked().unwrap_or_default();
 
     view! {
-        <select
-            id=id
-            class=classes
-            prop:value=move || value.get()
-            on:change=handle_change
-            disabled=move || disabled.get().unwrap_or(false)
-        >
-            {if !placeholder_text.is_empty() {
-                let ph = placeholder_text.clone();
-                Some(view! {
-                    <option value="" disabled selected={value.get().is_empty()}>{ph}</option>
-                })
-            } else {
-                None
-            }}
-            {options.into_iter().map(|opt| {
-                let opt_val = opt.value.clone();
-                let is_selected = value.get() == opt_val;
-                view! {
-                    <option
-                        value=opt_val.clone()
-                        disabled=opt.disabled
-                        selected=is_selected
-                    >
-                        {opt.label.clone()}
-                    </option>
-                }
-            }).collect::<Vec<_>>()}
-        </select>
+        <div class="relative w-full">
+            <select
+                id=id
+                class=classes
+                prop:value=move || value.get()
+                on:change=handle_change
+                disabled=move || disabled.get().unwrap_or(false)
+            >
+                {if !placeholder_text.is_empty() {
+                    let ph = placeholder_text.clone();
+                    Some(view! {
+                        <option value="" disabled prop:selected=move || value.get().is_empty()>{ph}</option>
+                    })
+                } else {
+                    None
+                }}
+                {options.into_iter().map(|opt| {
+                    let opt_val = opt.value.clone();
+                    let opt_val_for_sel = opt.value.clone();
+                    view! {
+                        <option
+                            value=opt_val
+                            disabled=opt.disabled
+                            prop:selected=move || value.get() == opt_val_for_sel
+                        >
+                            {opt.label}
+                        </option>
+                    }
+                }).collect::<Vec<_>>()}
+            </select>
+            <svg
+                xmlns="http://www.w3.org/2000/svg"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+            >
+                <path d="m6 9 6 6 6-6"/>
+            </svg>
+        </div>
     }
 }

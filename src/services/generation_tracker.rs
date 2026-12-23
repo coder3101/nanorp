@@ -23,11 +23,20 @@ pub enum GenerationPhase {
     Stopping,
 }
 
+#[derive(Clone, Default)]
+pub struct GenerationMeta {
+    pub replacing_response: bool,
+    pub model: Option<String>,
+    pub provider_id: Option<Uuid>,
+}
+
 #[derive(Clone)]
 pub struct ActiveGeneration {
     pub content: RwSignal<String>,
     pub phase: RwSignal<GenerationPhase>,
     pub replacing_response: bool,
+    pub model: Option<String>,
+    pub provider_id: Option<Uuid>,
 }
 
 #[derive(Clone)]
@@ -96,10 +105,15 @@ impl GenerationTracker {
         }
     }
 
+    pub fn is_active(&self, session_id: Uuid) -> bool {
+        self.active
+            .with_untracked(|active| active.contains_key(&session_id))
+    }
+
     pub fn start(
         &self,
         session_id: Uuid,
-        replacing_response: bool,
+        meta: GenerationMeta,
         fut: Pin<Box<dyn Future<Output = Result<TextStream, ServerFnError>>>>,
         toast: UseToast,
         on_accepted: Callback<()>,
@@ -118,7 +132,9 @@ impl GenerationTracker {
         let entry = self.owner.with(|| ActiveGeneration {
             content: RwSignal::new(String::new()),
             phase: RwSignal::new(GenerationPhase::Starting),
-            replacing_response,
+            replacing_response: meta.replacing_response,
+            model: meta.model,
+            provider_id: meta.provider_id,
         });
         self.active.update(|m| {
             m.insert(session_id, entry.clone());
@@ -313,28 +329,79 @@ impl GenerationTracker {
     }
 }
 
+/// Incrementally separates assistant text from the trailing terminal control
+/// frame (`GENERATION_TERMINAL_PREFIX` + JSON receipt), even when HTTP/TCP
+/// coalesces multiple chunks into one or splits the prefix/JSON across chunks.
+#[derive(Default)]
+struct StreamFrameParser {
+    /// Potential partial prefix buffered at the tail of an ordinary text chunk.
+    pending: String,
+    /// Once the terminal prefix is seen, all remaining bytes belong to the
+    /// JSON receipt payload.
+    terminal_buf: Option<String>,
+}
+
+impl StreamFrameParser {
+    /// Feed a newly arrived stream chunk. Returns any confirmed assistant text
+    /// that can be rendered immediately.
+    fn push(&mut self, chunk: &str) -> String {
+        if let Some(buf) = self.terminal_buf.as_mut() {
+            buf.push_str(chunk);
+            return String::new();
+        }
+
+        let mut combined = std::mem::take(&mut self.pending);
+        combined.push_str(chunk);
+
+        if let Some(pos) = combined.find(GENERATION_TERMINAL_PREFIX) {
+            let visible = combined[..pos].to_string();
+            let rest = combined[pos + GENERATION_TERMINAL_PREFIX.len()..].to_string();
+            self.terminal_buf = Some(rest);
+            return visible;
+        }
+
+        // Check whether the tail of `combined` could be the start of
+        // `GENERATION_TERMINAL_PREFIX` (e.g. chunk ended right after `\x1e`
+        // or `\x1e__NANORP_`). Hold only that possible prefix until the next chunk.
+        let prefix_bytes = GENERATION_TERMINAL_PREFIX.as_bytes();
+        let combined_bytes = combined.as_bytes();
+        let max_overlap = combined_bytes.len().min(prefix_bytes.len() - 1);
+        let mut overlap = 0;
+        for len in (1..=max_overlap).rev() {
+            if combined_bytes[combined_bytes.len() - len..] == prefix_bytes[..len] {
+                overlap = len;
+                break;
+            }
+        }
+
+        if overlap > 0 {
+            let split = combined.len() - overlap;
+            self.pending = combined.split_off(split);
+        }
+        combined
+    }
+
+    /// Finalize at end-of-stream. Returns `(remaining_visible_text, optional_terminal_json)`.
+    fn finish(self) -> (String, Option<String>) {
+        (self.pending, self.terminal_buf)
+    }
+}
+
 async fn consume_stream(
     stream: TextStream,
     content: RwSignal<String>,
     phase: RwSignal<GenerationPhase>,
 ) -> GenerationReceipt {
     let mut stream = stream.into_inner();
-    let mut terminal = None;
+    let mut parser = StreamFrameParser::default();
     let mut transport_error = None;
 
     while let Some(chunk) = stream.next().await {
         match chunk {
             Ok(text) => {
-                if let Some(encoded) = text.strip_prefix(GENERATION_TERMINAL_PREFIX) {
-                    match serde_json::from_str::<GenerationReceipt>(encoded) {
-                        Ok(receipt) => terminal = Some(receipt),
-                        Err(_) => {
-                            transport_error =
-                                Some("Invalid generation status from server".to_string())
-                        }
-                    }
-                } else {
-                    content.update(|s| s.push_str(&text));
+                let visible = parser.push(&text);
+                if !visible.is_empty() {
+                    content.update(|s| s.push_str(&visible));
                 }
             }
             Err(e) => {
@@ -342,6 +409,11 @@ async fn consume_stream(
                 break;
             }
         }
+    }
+
+    let (trailing, terminal_json) = parser.finish();
+    if !trailing.is_empty() {
+        content.update(|s| s.push_str(&trailing));
     }
 
     if let Some(error) = transport_error {
@@ -352,7 +424,18 @@ async fn consume_stream(
         };
     }
 
-    terminal.unwrap_or(GenerationReceipt {
+    if let Some(encoded) = terminal_json {
+        return match serde_json::from_str::<GenerationReceipt>(encoded.trim()) {
+            Ok(receipt) => receipt,
+            Err(_) => GenerationReceipt {
+                outcome: GenerationOutcome::Failed,
+                persisted: false,
+                error: Some("Invalid generation status from server".to_string()),
+            },
+        };
+    }
+
+    GenerationReceipt {
         // Compatibility fallback for an older server or an abruptly closed
         // stream without a control frame. The visible content is still kept.
         outcome: if phase.get_untracked() == GenerationPhase::Stopping {
@@ -362,7 +445,7 @@ async fn consume_stream(
         },
         persisted: true,
         error: None,
-    })
+    }
 }
 
 pub fn use_generation_tracker() -> GenerationTracker {
@@ -419,5 +502,41 @@ mod tests {
         ));
         assert!(tracker.draft(session).content.is_empty());
         assert!(!tracker.submissions.get_untracked().contains_key(&session));
+    }
+
+    #[test]
+    fn frame_parser_handles_coalesced_and_split_terminal_frames() {
+        let json = r#"{"outcome":"completed","persisted":true,"error":null}"#;
+        let frame = format!("{GENERATION_TERMINAL_PREFIX}{json}");
+
+        // Coalesced text + terminal frame in one TCP chunk.
+        let mut p1 = StreamFrameParser::default();
+        let vis = p1.push(&format!("Hello world!{frame}"));
+        let (tail, term) = p1.finish();
+        assert_eq!(vis, "Hello world!");
+        assert!(tail.is_empty());
+        assert_eq!(term.as_deref(), Some(json));
+
+        // Prefix and JSON both split across chunk boundaries.
+        let mut p2 = StreamFrameParser::default();
+        let split_prefix = &GENERATION_TERMINAL_PREFIX[..8];
+        let rest_prefix = &GENERATION_TERMINAL_PREFIX[8..];
+        let mut out = String::new();
+        out.push_str(&p2.push(&format!("Hi {split_prefix}")));
+        out.push_str(&p2.push(&format!("{rest_prefix}{}", &json[..15])));
+        out.push_str(&p2.push(&json[15..]));
+        let (tail, term) = p2.finish();
+        out.push_str(&tail);
+        assert_eq!(out, "Hi ");
+        assert_eq!(term.as_deref(), Some(json));
+
+        // False-alarm control prefix character followed by normal text.
+        let mut p3 = StreamFrameParser::default();
+        let mut out3 = String::new();
+        out3.push_str(&p3.push("foo\x1e__NOPE"));
+        let (tail3, term3) = p3.finish();
+        out3.push_str(&tail3);
+        assert_eq!(out3, "foo\x1e__NOPE");
+        assert!(term3.is_none());
     }
 }

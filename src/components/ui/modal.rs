@@ -1,10 +1,11 @@
-//! Accessible modal dialog with nested-overlay dismissal, focus management,
-//! scroll locking, and a full-height phone layout. Width and content padding
-//! remain caller-controlled through `class`.
+//! Accessible modal dialog portaled to `<body>` with nested-overlay dismissal,
+//! focus management, scroll locking, and bottom-sheet ergonomics on mobile.
+//! Width and content padding remain caller-controlled through `class`.
 
 use super::overlay::OverlayGuard;
 use leptos::callback::Callable;
 use leptos::html;
+use leptos::portal::Portal;
 use leptos::prelude::*;
 
 #[component]
@@ -16,6 +17,10 @@ pub fn Modal(
     /// Extra classes for the panel (typically a max-width and padding).
     #[prop(into, optional)]
     class: MaybeProp<String>,
+    /// When true, compact dialogs (confirmations, quick actions) stay sized to
+    /// their content as a bottom sheet on phones instead of expanding tall.
+    #[prop(optional)]
+    compact: bool,
     /// Invoked when the user tries to dismiss the modal (overlay click or
     /// Escape). Defaults to simply closing; pass a callback to intercept,
     /// e.g. to confirm discarding unsaved changes.
@@ -23,19 +28,21 @@ pub fn Modal(
     on_close: Option<Callback<()>>,
     children: ChildrenFn,
 ) -> impl IntoView {
-    let children = std::sync::Arc::new(children);
+    let children = StoredValue::new(children);
 
     view! {
         <Show when=move || open.get()>
-            {
-                let children = children.clone();
-                let class = class;
-                view! {
-                    <ModalPanel open=open label=label class=class on_close=on_close>
-                        {children()}
-                    </ModalPanel>
-                }
-            }
+            <Portal>
+                <ModalPanel
+                    open=open
+                    label=label
+                    class=class
+                    compact=compact
+                    on_close=on_close
+                >
+                    {children.with_value(|render| render())}
+                </ModalPanel>
+            </Portal>
         </Show>
     }
 }
@@ -47,6 +54,7 @@ fn ModalPanel(
     open: RwSignal<bool>,
     #[prop(into)] label: Signal<String>,
     #[prop(into, optional)] class: MaybeProp<String>,
+    compact: bool,
     on_close: Option<Callback<()>>,
     children: Children,
 ) -> impl IntoView {
@@ -127,17 +135,18 @@ fn ModalPanel(
 
     let panel_class = move || {
         format!(
-            "modal-panel scroll-area relative z-50 w-full overflow-y-auto overscroll-contain \
-             rounded-xl border border-border bg-card text-card-foreground shadow-2xl \
-             animate-fade-in focus:outline-none {}",
+            "modal-panel {} scroll-area relative z-50 w-full overflow-y-auto overscroll-contain \
+             rounded-2xl border border-border bg-card text-card-foreground shadow-2xl \
+             animate-slide-in-from-bottom sm:animate-scale-in focus:outline-none {}",
+            if compact { "modal-panel-compact" } else { "" },
             class.get().unwrap_or_default()
         )
     };
 
     view! {
-        <div class="overlay-viewport fixed inset-0 z-50 flex items-stretch justify-center sm:items-center">
+        <div class="overlay-viewport fixed inset-0 z-50 flex items-end justify-center sm:items-center">
             <div
-                class="fixed inset-0 bg-black/60 backdrop-blur-sm animate-fade-in"
+                class="fixed inset-0 bg-black/60 backdrop-blur-[2px] animate-fade-in"
                 aria-hidden="true"
                 data-overlay-backdrop
                 on:click=move |_| {

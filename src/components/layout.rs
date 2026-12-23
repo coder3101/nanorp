@@ -1,7 +1,7 @@
 use crate::components::sidebar::sidebar::Sidebar;
 use crate::components::ui::sheet::{Sheet, SheetSide};
 use leptos::prelude::*;
-use leptos_router::components::Outlet;
+use leptos_router::components::{Outlet, A};
 
 #[derive(Clone)]
 pub struct SidebarState {
@@ -40,8 +40,6 @@ pub fn MainLayout() -> impl IntoView {
                 }
             });
             media.set_onchange(Some(callback.as_ref().unchecked_ref()));
-            // Stored with this layout's owner, so both the media query object
-            // and its callback are released together on navigation/disposal.
             let _media_listener = StoredValue::new_local((media, callback));
         }
     }
@@ -50,12 +48,23 @@ pub fn MainLayout() -> impl IntoView {
     // so the generic mobile top bar is hidden there to avoid stacked chrome.
     let location = leptos_router::hooks::use_location();
     let on_chat_session = Signal::derive(move || location.pathname.get().starts_with("/chat/"));
+    let on_characters = Signal::derive(move || location.pathname.get().starts_with("/characters"));
+    let page_title = Signal::derive(move || {
+        let path = location.pathname.get();
+        if path.starts_with("/characters") {
+            "Characters"
+        } else if path.starts_with("/settings") {
+            "Settings"
+        } else {
+            "NanoRP"
+        }
+    });
 
     view! {
         <div class="relative flex h-viewport overflow-hidden bg-background text-foreground">
-            // Desktop sidebar. Keeping it below lg in a drawer also prevents
-            // landscape phones from losing most of their content width.
-            <aside class="hidden lg:fixed lg:inset-y-0 lg:z-40 lg:flex lg:w-80 lg:flex-col lg:pb-safe">
+            // Desktop sidebar. Keeping it below lg in a drawer prevents
+            // landscape phones and small tablets from losing content width.
+            <aside class="hidden lg:fixed lg:inset-y-0 lg:z-40 lg:flex lg:w-72 xl:w-80 lg:flex-col lg:pb-safe">
                 <Sidebar current_session_id=current_session.into() />
             </aside>
 
@@ -69,30 +78,47 @@ pub fn MainLayout() -> impl IntoView {
             </Sheet>
 
             // Content column. Offset by the fixed sidebar width on desktop.
-            <div class="flex min-w-0 flex-1 flex-col lg:pl-80">
-                // Mobile top bar — provides the sidebar toggle on every page
-                // except chat sessions, whose own header has one.
+            <div class="flex min-w-0 flex-1 flex-col lg:pl-72 xl:pl-80">
+                // Mobile top bar — provides the sidebar toggle and quick action
+                // on every page except chat sessions, whose own header has one.
                 <header class=move || format!(
-                    "{} h-14 shrink-0 items-center gap-3 border-b border-border \
-                     bg-background/95 px-4 pt-safe backdrop-blur lg:hidden",
+                    "{} min-h-14 shrink-0 items-center justify-between gap-2 border-b border-border \
+                     bg-background/90 px-2.5 pt-safe backdrop-blur-md lg:hidden",
                     if on_chat_session.get() { "hidden" } else { "flex" }
                 )>
-                    <button
-                        class="inline-flex h-9 w-9 items-center justify-center rounded-md \
-                               text-foreground transition-colors hover:bg-accent"
-                        aria-label="Open menu"
-                        on:click=move |_| sidebar_open.set(true)
-                    >
-                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"
-                             fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                             stroke-linejoin="round">
-                            <line x1="4" x2="20" y1="6" y2="6"/>
-                            <line x1="4" x2="20" y1="12" y2="12"/>
-                            <line x1="4" x2="20" y1="18" y2="18"/>
-                        </svg>
-                    </button>
-                    <img src="/mark.png" alt="" class="h-5 w-auto shrink-0" />
-                    <span class="font-semibold">"NanoRP"</span>
+                    <div class="flex min-w-0 items-center gap-2">
+                        <button
+                            type="button"
+                            class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl \
+                                   text-foreground transition-colors hover:bg-accent"
+                            aria-label="Open menu"
+                            on:click=move |_| sidebar_open.set(true)
+                        >
+                            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"
+                                 fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                                 stroke-linejoin="round" aria-hidden="true">
+                                <line x1="4" x2="20" y1="6" y2="6"/>
+                                <line x1="4" x2="20" y1="12" y2="12"/>
+                                <line x1="4" x2="20" y1="18" y2="18"/>
+                            </svg>
+                        </button>
+                        <img src="/mark.png" alt="" class="h-5 w-auto shrink-0" />
+                        <span class="truncate text-base font-semibold tracking-tight">{page_title}</span>
+                    </div>
+
+                    <Show when=move || !on_characters.get()>
+                        <A
+                            href="/characters"
+                            attr:class="inline-flex h-9 items-center gap-1.5 rounded-xl bg-primary px-3 text-xs font-medium text-primary-foreground shadow-xs no-underline transition-colors hover:bg-primary/90"
+                        >
+                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24"
+                                 fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"
+                                 stroke-linejoin="round" aria-hidden="true">
+                                <path d="M5 12h14M12 5v14"/>
+                            </svg>
+                            "New chat"
+                        </A>
+                    </Show>
                 </header>
 
                 <main class="min-h-0 flex-1 overflow-hidden pb-safe">

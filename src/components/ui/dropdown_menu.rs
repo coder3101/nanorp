@@ -1,5 +1,5 @@
-//! Dropdown menu with pointer + keyboard support (arrows, Home/End, Escape)
-//! and menu ARIA roles.
+//! Dropdown menu with pointer + keyboard support (arrows, Home/End, Escape),
+//! flicker-free viewport positioning, capture-phase scroll tracking, and ARIA.
 
 use leptos::callback::Callable;
 use leptos::html;
@@ -82,6 +82,9 @@ pub fn DropdownMenuContent(
 ) -> impl IntoView {
     let ctx = expect_context::<DropdownMenuContext>();
     let content_ref = NodeRef::<html::Div>::new();
+    // Stays visually hidden until viewport coordinates are computed, avoiding
+    // any top-left (0, 0) flash on open.
+    let positioned = RwSignal::new(false);
     #[cfg(not(feature = "hydrate"))]
     let _ = align;
 
@@ -93,8 +96,6 @@ pub fn DropdownMenuContent(
     let mousedown_handle = leptos::leptos_dom::helpers::window_event_listener(
         leptos::ev::mousedown,
         move |e: leptos::web_sys::MouseEvent| {
-            // Guard against firing after the component (and its signals) have
-            // been disposed — `try_get_untracked` returns None post-dispose.
             let Some(is_open) = open.try_get_untracked() else {
                 return;
             };
@@ -109,8 +110,6 @@ pub fn DropdownMenuContent(
                         .get_untracked()
                         .map(|trigger| trigger.contains(Some(node)))
                         .unwrap_or(false);
-                    // The trigger's click toggles the menu itself. Closing on
-                    // its mousedown would make that click immediately reopen.
                     if !in_content && !in_trigger {
                         open.set(false);
                     }
@@ -152,8 +151,6 @@ pub fn DropdownMenuContent(
             return;
         }
         if key == "Tab" {
-            // Menus do not trap focus; let the dialog/browser continue the
-            // normal Tab sequence instead of leaving an orphaned popup open.
             open.set(false);
             return;
         }
@@ -173,24 +170,9 @@ pub fn DropdownMenuContent(
         let _ = step;
     };
 
-    // Move focus to the first item when the menu opens via keyboard (or click).
-    #[cfg(feature = "hydrate")]
-    Effect::new(move |_| {
-        if !open.get() {
-            return;
-        }
-        leptos::leptos_dom::helpers::set_timeout(
-            move || {
-                if let Some(el) = content_ref.get_untracked() {
-                    focus_menu_item(&el, ItemFocus::First);
-                }
-            },
-            std::time::Duration::ZERO,
-        );
-    });
-
-    // Position in viewport coordinates so menus near an edge never extend
-    // beyond it. Re-run after layout, scrolling, and viewport resizes.
+    // Position in viewport coordinates before revealing the menu so it never
+    // flashes at (0, 0), and track scrolling of any ancestor ScrollArea using
+    // a capture-phase scroll listener.
     #[cfg(feature = "hydrate")]
     {
         let reposition = move || {
@@ -199,16 +181,25 @@ pub fn DropdownMenuContent(
                     (trigger_ref.get_untracked(), content_ref.get_untracked())
                 {
                     position_menu(&trigger, &menu, align);
+                    let _ = positioned.try_set(true);
                 }
             }
         };
 
-        let reposition_on_open = reposition;
         Effect::new(move |_| {
             if !open.get() {
+                positioned.set(false);
                 return;
             }
-            leptos::leptos_dom::helpers::set_timeout(reposition_on_open, std::time::Duration::ZERO);
+            // Wait until the portaled menu element is attached, then position
+            // before the browser paints the visible frame.
+            let _ = content_ref.get();
+            request_animation_frame(move || {
+                reposition();
+                if let Some(el) = content_ref.get_untracked() {
+                    focus_menu_item(&el, ItemFocus::First);
+                }
+            });
         });
 
         let resize_handle =
@@ -217,30 +208,59 @@ pub fn DropdownMenuContent(
             });
         on_cleanup(move || resize_handle.remove());
 
-        let scroll_handle =
-            leptos::leptos_dom::helpers::window_event_listener(leptos::ev::scroll, move |_| {
-                if open.try_get_untracked().unwrap_or(false) {
-                    if let (Some(trigger), Some(menu)) =
-                        (trigger_ref.get_untracked(), content_ref.get_untracked())
-                    {
-                        position_menu(&trigger, &menu, align);
+        // Capture-phase scroll listener catches inner ScrollArea containers
+        // (scroll does not bubble) while ignoring scrolls inside the menu itself.
+        if let Some(window) = leptos::web_sys::window() {
+            let closure = leptos::wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+                move |ev: web_sys::Event| {
+                    if !open.try_get_untracked().unwrap_or(false) {
+                        return;
                     }
-                }
+                    if let (Some(menu), Some(target)) = (content_ref.get_untracked(), ev.target()) {
+                        if let Some(node) = target.dyn_ref::<web_sys::Node>() {
+                            if menu.contains(Some(node)) {
+                                return;
+                            }
+                        }
+                    }
+                    reposition();
+                },
+            );
+            let _ = window.add_event_listener_with_callback_and_bool(
+                "scroll",
+                closure.as_ref().unchecked_ref(),
+                true,
+            );
+            let window_cleanup = window.clone();
+            let stored = StoredValue::new_local(closure);
+            on_cleanup(move || {
+                stored.with_value(|c| {
+                    let _ = window_cleanup.remove_event_listener_with_callback_and_bool(
+                        "scroll",
+                        c.as_ref().unchecked_ref(),
+                        true,
+                    );
+                });
             });
-        on_cleanup(move || scroll_handle.remove());
+        }
     }
 
-    let base = "fixed left-0 top-0 z-50 min-w-[8rem] w-max max-w-[calc(100vw-1rem)] \
-                overflow-y-auto overflow-x-hidden overscroll-contain scroll-area rounded-md \
-                border border-border bg-popover p-1 text-popover-foreground shadow-md";
+    let base = "fixed left-0 top-0 z-50 min-w-[10rem] w-max max-w-[calc(100vw-1rem)] \
+                overflow-y-auto overflow-x-hidden overscroll-contain scroll-area rounded-xl \
+                border border-border bg-popover/98 p-1.5 text-popover-foreground shadow-xl \
+                backdrop-blur-md transition-opacity duration-100";
 
-    // Portal the panel to <body>. A `position: fixed` element is positioned
-    // relative to the nearest ancestor with a `transform`, `filter`, or
-    // `backdrop-filter` (e.g. the chat header's backdrop-blur), not the
-    // viewport. Rendering outside that subtree lets the viewport-coordinate
-    // positioner place the menu correctly instead of drifting and clipping.
+    // Portal the panel to <body> so `position: fixed` is always relative to the
+    // viewport rather than an ancestor with `transform` or `backdrop-filter`.
     let children = std::sync::Arc::new(children);
-    let classes = move || format!("{} {}", base, class.get().unwrap_or_default());
+    let classes = move || {
+        let vis = if positioned.get() {
+            "opacity-100"
+        } else {
+            "opacity-0 pointer-events-none"
+        };
+        format!("{} {} {}", base, vis, class.get().unwrap_or_default())
+    };
     let show = move || {
         if open.get() {
             let children = children.clone();
@@ -285,8 +305,6 @@ impl Bounds {
 fn element_bounds(element: &leptos::web_sys::HtmlElement) -> Option<Bounds> {
     use leptos::wasm_bindgen::{JsCast, JsValue};
 
-    // Using the standard DOM method through reflection keeps this primitive
-    // independent of additional web-sys feature flags.
     let function = js_sys::Reflect::get(
         element.as_ref(),
         &JsValue::from_str("getBoundingClientRect"),
@@ -315,7 +333,7 @@ fn position_menu(
     align: DropdownAlign,
 ) {
     const MARGIN: f64 = 8.0;
-    const GAP: f64 = 4.0;
+    const GAP: f64 = 6.0;
 
     let (Some(trigger_rect), Some(menu_rect), Some(window)) = (
         element_bounds(trigger),
@@ -362,7 +380,6 @@ fn position_menu(
         let max_height = available_height.max(1.0);
         let _ = style.set_property("max-height", &format!("{max_height}px"));
     } else {
-        // Restore a caller-provided max-height class when there is room again.
         let _ = style.remove_property("max-height");
     }
 }
@@ -442,8 +459,8 @@ pub fn DropdownMenuItem(
         }
     };
 
-    let base = "relative flex cursor-pointer select-none items-center rounded-sm \
-                px-2 py-1.5 text-sm outline-none transition-colors pointer-coarse:min-h-11 \
+    let base = "relative flex cursor-pointer select-none items-center rounded-lg \
+                px-2.5 py-2 text-sm outline-none transition-colors pointer-coarse:min-h-11 \
                 hover:bg-accent hover:text-accent-foreground \
                 focus:bg-accent focus:text-accent-foreground \
                 data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50";
@@ -460,8 +477,6 @@ pub fn DropdownMenuItem(
             aria-disabled=move || disabled.get().unwrap_or(false).then_some("true")
             on:click=move |_| select()
             on:keydown=on_keydown
-            // Omitted entirely when enabled: `data-disabled="false"` would still
-            // match an attribute-presence selector and grey the item out.
             data-disabled=move || disabled.get().unwrap_or(false).then_some("true")
         >
             {children()}
@@ -472,7 +487,7 @@ pub fn DropdownMenuItem(
 #[component]
 pub fn DropdownMenuSeparator() -> impl IntoView {
     view! {
-        <div class="-mx-1 my-1 h-px bg-border" role="separator" />
+        <div class="-mx-1 my-1.5 h-px bg-border/80" role="separator" />
     }
 }
 
@@ -481,7 +496,8 @@ pub fn DropdownMenuLabel(
     #[prop(into, optional)] class: MaybeProp<String>,
     children: Children,
 ) -> impl IntoView {
-    let base = "px-2 py-1.5 text-xs font-semibold text-muted-foreground";
+    let base =
+        "px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground";
     let classes = move || {
         let extra = class.get().unwrap_or_default();
         format!("{} {}", base, extra)

@@ -1,6 +1,6 @@
 [package]
 name = "nanorp"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "A lightweight, self-hosted AI roleplay chat — bring your own characters and models."
 repository = "https://github.com/coder3101/nanorp"
@@ -62,6 +62,7 @@ web-sys = { version = "0.3", features = [
     "FileList",
     "FileReader",
     "ClipboardEvent",
+    "DragEvent",
     "DataTransfer",
     "DataTransferItem",
     "DataTransferItemList",
