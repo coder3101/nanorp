@@ -145,7 +145,7 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
     let tracker_finish = tracker.clone();
     let toast_finish = toast.clone();
     let reload_history = Callback::new(move |_: ()| {
-        if !mounted.get_untracked() {
+        if mounted.try_get_untracked() != Some(true) {
             return;
         }
         let tracker_finished = tracker_finish.clone();
@@ -153,22 +153,19 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
         leptos::task::spawn_local(async move {
             match get_chat_messages(sid).await {
                 Ok(loaded) => {
-                    let accepted = tracker_finished.reconcile_submission(sid, &loaded);
-                    if !mounted.get_untracked() {
+                    let _ = tracker_finished.reconcile_submission(sid, &loaded);
+                    if mounted.try_get_untracked() != Some(true) {
                         return;
                     }
-                    history_error.set(None);
-                    if accepted {
-                        clear_revision.update(|revision| *revision += 1);
-                    }
-                    messages.set(loaded);
+                    let _ = history_error.try_set(None);
+                    let _ = messages.try_set(loaded);
                 }
                 Err(error) => {
-                    if !mounted.get_untracked() {
+                    if mounted.try_get_untracked() != Some(true) {
                         return;
                     }
                     let text = error.to_string();
-                    history_error.set(Some(text));
+                    let _ = history_error.try_set(Some(text));
                     if tracker_finished
                         .finished
                         .get_untracked()
@@ -191,7 +188,7 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
         if finished_sid != sid {
             return;
         }
-        if mounted.get_untracked() {
+        if mounted.try_get_untracked() == Some(true) {
             return;
         }
         let tracker_finished = tracker_offscreen.clone();
@@ -261,12 +258,14 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
     });
 
     let refresh_after_accept = Callback::new(move |_: ()| {
-        if !mounted.get_untracked() {
+        if mounted.try_get_untracked() != Some(true) {
             return;
         }
         leptos::task::spawn_local(async move {
             if let Ok(loaded) = get_chat_messages(sid).await {
-                messages.set(loaded);
+                if mounted.try_get_untracked() == Some(true) {
+                    let _ = messages.try_set(loaded);
+                }
             }
         });
     });
@@ -319,7 +318,10 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                 .and_then(|w| w.document())
                 .map(|d| d.hidden())
                 .unwrap_or(false);
-            if hidden || !mounted.get_untracked() || loading.get_untracked() {
+            if hidden
+                || mounted.try_get_untracked() != Some(true)
+                || loading.try_get_untracked().unwrap_or(true)
+            {
                 return;
             }
             if tracker_vis.is_active(sid) {
@@ -329,26 +331,24 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
             leptos::task::spawn_local(async move {
                 let (active, loaded) =
                     futures::join!(get_active_generation(sid), get_chat_messages(sid));
-                if !mounted.get_untracked() {
+                if mounted.try_get_untracked() != Some(true) {
                     return;
                 }
                 if let Ok(loaded) = loaded {
-                    let prev_len = messages.with_untracked(|m| m.len());
-                    if tracker_bg.reconcile_submission(sid, &loaded) {
-                        clear_revision.update(|r| *r += 1);
-                    }
+                    let prev_len = messages.try_with_untracked(|m| m.len()).unwrap_or(0);
+                    let _ = tracker_bg.reconcile_submission(sid, &loaded);
                     if loaded.len() != prev_len {
                         // Clear any stale transport failure caused by OS
                         // suspending the fetch stream while backgrounded.
                         tracker_bg.finished.update(|m| {
                             m.remove(&sid);
                         });
-                        history_error.set(None);
-                        messages.set(loaded);
+                        let _ = history_error.try_set(None);
+                        let _ = messages.try_set(loaded);
                     }
                 }
                 if let Ok(Some(info)) = active {
-                    attach_live.run(info);
+                    attach_live.try_run(info);
                 }
             });
         });
@@ -374,9 +374,7 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
     Effect::new(move |_| match session_res.get() {
         Some(Ok(data)) => {
             load_error.set(None);
-            if load_tracker.reconcile_submission(sid, &data.messages) {
-                clear_revision.update(|revision| *revision += 1);
-            }
+            let _ = load_tracker.reconcile_submission(sid, &data.messages);
             character.set(data.character.clone());
             messages.set(data.messages.clone());
             enabled_prop_ids.set(data.enabled_prop_ids.clone());
@@ -398,13 +396,15 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
 
     // Created once under the component's stable owner so it survives when the
     // Send button swaps to Stop the moment generation starts.
+    // Note: `clear_revision` is NOT bumped here because `send_message` already
+    // cleared the composer on dispatch; bumping it again on server acceptance
+    // would wipe any follow-up draft the user started typing while waiting.
     let on_accepted = {
         let tracker = tracker.clone();
         Callback::new(move |_| {
             tracker.accept_submission(sid);
-            if mounted.get_untracked() {
-                clear_revision.update(|revision| *revision += 1);
-                refresh_after_accept.run(());
+            if mounted.try_get_untracked() == Some(true) {
+                refresh_after_accept.try_run(());
             }
         })
     };
@@ -473,6 +473,11 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                 })
             });
             force_scroll_rev.update(|r| *r += 1);
+
+            // Empty the composer as soon as the user sends, rather than waiting
+            // for the server/provider to accept and begin the reply; the
+            // optimistic bubble above already shows the submitted text.
+            clear_revision.update(|revision| *revision += 1);
 
             let toast_send = toast.clone();
             tracker.start(
@@ -550,13 +555,18 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                 return;
             }
             match get_chat_messages(sid).await {
-                Ok(loaded) => messages.set(loaded),
+                Ok(loaded) => {
+                    if mounted.try_get_untracked() != Some(true) {
+                        return;
+                    }
+                    let _ = messages.try_set(loaded);
+                }
                 Err(error) => {
-                    history_error.set(Some(error.to_string()));
+                    let _ = history_error.try_set(Some(error.to_string()));
                     return;
                 }
             }
-            start_regeneration.run(());
+            start_regeneration.try_run(());
         });
     });
 
@@ -628,8 +638,8 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
             leptos::task::spawn_local(async move {
                 match set_session_props(sid, Vec::new()).await {
                     Ok(_) => {
-                        enabled_prop_ids.set(Vec::new());
-                        start_regeneration.run(());
+                        let _ = enabled_prop_ids.try_set(Vec::new());
+                        start_regeneration.try_run(());
                     }
                     Err(e) => {
                         toast.error(format!("Couldn't disable Props: {e}"));

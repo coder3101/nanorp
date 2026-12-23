@@ -30,7 +30,7 @@ fn short_model_name(model_id: &str) -> &str {
 }
 
 async fn load_providers_with_models(loading: RwSignal<bool>) -> ProviderCatalog {
-    loading.set(true);
+    let _ = loading.try_set(true);
     let (providers, settings) =
         futures::join!(list_providers(), crate::server::settings::get_settings());
     let (saved_provider, saved_model) = settings
@@ -55,7 +55,7 @@ async fn load_providers_with_models(loading: RwSignal<bool>) -> ProviderCatalog 
         }
         Err(e) => Err(e.to_string()),
     };
-    loading.set(false);
+    let _ = loading.try_set(false);
     ProviderCatalog {
         providers,
         saved_provider,
@@ -191,12 +191,15 @@ pub fn ModelSelector(
             }
 
             if choice.as_ref().is_some_and(|(_, model)| model.is_none()) {
-                if let Some(entry) = list
-                    .iter()
-                    .find(|entry| entry.models.as_ref().is_ok_and(|models| !models.is_empty()))
-                {
-                    let models = entry.models.as_ref().unwrap();
-                    choice = Some((entry.provider.id, Some(models[0].id.clone())));
+                if let Some((pid, first_model)) = list.iter().find_map(|entry| {
+                    entry
+                        .models
+                        .as_ref()
+                        .ok()
+                        .and_then(|models| models.first())
+                        .map(|m| (entry.provider.id, m.id.clone()))
+                }) {
+                    choice = Some((pid, Some(first_model)));
                 }
             }
         }
@@ -266,8 +269,8 @@ pub fn ModelSelector(
         remember_choice(provider_id, model);
     });
 
+    let navigate = leptos_router::hooks::use_navigate();
     let go_settings = Callback::new(move |_| {
-        let navigate = leptos_router::hooks::use_navigate();
         navigate("/settings", Default::default());
     });
 

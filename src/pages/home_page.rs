@@ -14,67 +14,67 @@ use leptos_router::components::A;
 #[component]
 pub fn HomePage() -> impl IntoView {
     let refresh = RwSignal::new(0u32);
-    let home_data = Resource::new(
-        move || refresh.get(),
-        |_| async move {
+    // Use LocalResource instead of server-streamed Resource + Suspense so SSR
+    // and client hydration render the identical skeleton without boundary mismatches.
+    let home_data = LocalResource::new(move || {
+        let _ = refresh.get();
+        async move {
             futures::join!(
                 list_providers(),
                 list_characters(),
                 list_chat_sessions(None, None, 6, 0),
             )
-        },
-    );
-    let update_check = Resource::new(|| (), |_| check_for_update());
+        }
+    });
+    let update_check = LocalResource::new(|| async move { check_for_update().await });
 
     view! {
         <div class="h-full overflow-y-auto scroll-area">
             <div class="mx-auto flex w-full max-w-5xl flex-col px-4 py-6 sm:px-6 sm:py-10 lg:px-8">
-                <Suspense fallback=|| view! { <HomeSkeleton /> }>
-                    {move || home_data.get().map(|(providers, characters, chats)| {
-                        view! {
-                            <HomeContent
-                                provider_count=providers.map(|items| items.len()).map_err(|e| e.to_string())
-                                character_count=characters.map(|items| items.len()).map_err(|e| e.to_string())
-                                chats=chats.map_err(|e| e.to_string())
-                                on_retry=Callback::new(move |_| refresh.update(|value| *value += 1))
-                            />
-                        }
-                    })}
-                </Suspense>
+                {move || match home_data.get() {
+                    None => view! { <HomeSkeleton /> }.into_any(),
+                    Some((providers, characters, chats)) => view! {
+                        <HomeContent
+                            provider_count=providers.map(|items| items.len()).map_err(|e| e.to_string())
+                            character_count=characters.map(|items| items.len()).map_err(|e| e.to_string())
+                            chats=chats.map_err(|e| e.to_string())
+                            on_retry=Callback::new(move |_| refresh.update(|value| *value += 1))
+                        />
+                    }
+                    .into_any(),
+                }}
 
                 <footer class="mt-12 flex flex-col items-center gap-2 border-t border-border/80 pt-6 text-center">
                     <p class="text-xs text-muted-foreground">
                         {concat!("NanoRP v", env!("CARGO_PKG_VERSION"), " · Local-first AI roleplay")}
                     </p>
 
-                    <Suspense fallback=|| ()>
-                        {move || {
-                            update_check.get().map(|result| {
-                                match result {
-                                    Ok(Some(info)) if info.update_available => {
-                                        view! {
-                                            <a
-                                                href={info.release_url}
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                class="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 px-3.5 text-xs font-medium text-primary no-underline transition-colors hover:bg-primary/15"
-                                            >
-                                                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13"
-                                                     viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                                     stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                                                    <polyline points="7 10 12 15 17 10"/>
-                                                    <line x1="12" x2="12" y1="15" y2="3"/>
-                                                </svg>
-                                                {format!("{} available", info.latest_tag)}
-                                            </a>
-                                        }.into_any()
-                                    }
-                                    _ => view! { <span/> }.into_any(),
+                    {move || {
+                        update_check
+                            .get()
+                            .and_then(|res| res.ok())
+                            .flatten()
+                            .filter(|info| info.update_available)
+                            .map(|info| {
+                                view! {
+                                    <a
+                                        href={info.release_url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        class="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 px-3.5 text-xs font-medium text-primary no-underline transition-colors hover:bg-primary/15"
+                                    >
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13"
+                                             viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                            <polyline points="7 10 12 15 17 10"/>
+                                            <line x1="12" x2="12" y1="15" y2="3"/>
+                                        </svg>
+                                        {format!("{} available", info.latest_tag)}
+                                    </a>
                                 }
                             })
-                        }}
-                    </Suspense>
+                    }}
                 </footer>
             </div>
         </div>

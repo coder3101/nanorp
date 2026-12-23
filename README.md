@@ -15,8 +15,6 @@ Bring your own characters, props, and models. Single Rust binary, embedded SQLit
 
 </div>
 
-https://github.com/user-attachments/assets/5b9d48af-aff3-41fa-b20f-04613df05a29
-
 ## Why NanoRP?
 
 One static Rust binary ([Axum](https://github.com/tokio-rs/axum) + [Leptos](https://leptos.dev) WASM) and one embedded SQLite file — no Node, Python, Postgres, or Redis. Runs comfortably on a Raspberry Pi, small VPS, or laptop so your GPU stays focused on inference.

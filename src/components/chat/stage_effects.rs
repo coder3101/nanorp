@@ -40,9 +40,9 @@ impl StageEffectBus {
         let intensity = normalize_intensity(intensity);
         let should_vibrate = vibrate || effect == "vibrate";
 
-        let next_seq = self.seq.get_untracked().wrapping_add(1);
-        self.seq.set(next_seq);
-        self.active.set(Some(ActiveEffect {
+        let next_seq = self.seq.try_get_untracked().unwrap_or(0).wrapping_add(1);
+        let _ = self.seq.try_set(next_seq);
+        let _ = self.active.try_set(Some(ActiveEffect {
             seq: next_seq,
             effect: effect.clone(),
             intensity: intensity.clone(),
@@ -64,7 +64,7 @@ impl StageEffectBus {
             let duration_ms = effect_duration_ms(&effect, &intensity);
             let active = self.active;
             schedule_clear(duration_ms, move || {
-                active.update(|slot| {
+                let _ = active.try_update(|slot| {
                     if slot.as_ref().is_some_and(|e| e.seq == next_seq) {
                         *slot = None;
                     }

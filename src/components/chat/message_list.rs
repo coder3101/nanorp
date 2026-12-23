@@ -141,20 +141,20 @@ pub fn MessageList(
     let schedule_scroll_to_bottom = move || {
         #[cfg(feature = "hydrate")]
         {
-            if raf_scheduled.get_value() {
+            if raf_scheduled.try_get_value().unwrap_or(true) {
                 return;
             }
-            raf_scheduled.set_value(true);
+            let _ = raf_scheduled.try_set_value(true);
             request_animation_frame(move || {
-                raf_scheduled.set_value(false);
+                let _ = raf_scheduled.try_set_value(false);
                 if !pinned_to_bottom.try_get_untracked().unwrap_or(false) {
                     return;
                 }
-                if let Some(el) = scroll_ref.get_untracked() {
+                if let Some(Some(el)) = scroll_ref.try_get_untracked() {
                     let max = (el.scroll_height() - el.client_height()).max(0);
-                    programmatic_scroll.set_value(true);
+                    let _ = programmatic_scroll.try_set_value(true);
                     el.set_scroll_top(max);
-                    prev_metrics.set_value(ScrollMetrics {
+                    let _ = prev_metrics.try_set_value(ScrollMetrics {
                         top: el.scroll_top() as f64,
                         scroll_height: el.scroll_height() as f64,
                         client_height: el.client_height() as f64,
@@ -162,7 +162,7 @@ pub fn MessageList(
                     // Clear the programmatic flag on the next frame, after the
                     // browser delivers the scroll event caused by set_scroll_top.
                     request_animation_frame(move || {
-                        programmatic_scroll.set_value(false);
+                        let _ = programmatic_scroll.try_set_value(false);
                     });
                 }
             });
@@ -320,7 +320,7 @@ pub fn MessageList(
             });
             #[cfg(feature = "hydrate")]
             request_animation_frame(move || {
-                programmatic_scroll.set_value(false);
+                let _ = programmatic_scroll.try_set_value(false);
             });
         }
     };

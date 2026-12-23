@@ -38,10 +38,14 @@ pub fn CharactersPage() -> impl IntoView {
     let confirm = use_confirm();
 
     let version = RwSignal::new(0u32);
-    let characters_res = Resource::new(
-        move || version.get(),
-        |_| async move { list_characters().await },
-    );
+    // LocalResource (not a server-streamed `Resource`): the page renders the
+    // same skeleton on the server and during client hydration, then the browser
+    // loads the characters. This avoids a hydration mismatch where the client
+    // re-rendered the Suspense fallback against a server-streamed boundary.
+    let characters_res = LocalResource::new(move || {
+        let _ = version.get();
+        async move { list_characters().await }
+    });
 
     // Fetch recent sessions ONCE for the whole page instead of firing an N+1
     // request per character card (or re-firing on every search keystroke).
@@ -221,9 +225,9 @@ pub fn CharactersPage() -> impl IntoView {
             match delete_character(char.id).await {
                 Ok(()) => {
                     toast_inner.success(format!("Deleted {}", char.name));
-                    delete_dialog_open.set(false);
-                    deleting_character.set(None);
-                    version.update(|v| *v += 1);
+                    let _ = delete_dialog_open.try_set(false);
+                    let _ = deleting_character.try_set(None);
+                    let _ = version.try_update(|v| *v += 1);
                 }
                 Err(e) => toast_inner.error(format!("Delete failed: {e}")),
             }
@@ -241,6 +245,12 @@ pub fn CharactersPage() -> impl IntoView {
         }
 
         let editing = editing_character.get();
+        let was_editing = editing.is_some();
+        let name_val = form_name.get_untracked();
+        let role_val = form_role.get_untracked();
+        let personality_val = form_personality.get_untracked();
+        let system_prompt_val = form_system_prompt.get_untracked();
+        let greeting_val = form_greeting.get_untracked();
         let pending = pending_avatar.get();
         let cleared = avatar_cleared.get();
         let toast_inner = toast_save.clone();
@@ -250,21 +260,20 @@ pub fn CharactersPage() -> impl IntoView {
             let saved: Result<Character, _> = if let Some(existing) = editing {
                 update_character(UpdateCharacter {
                     id: existing.id,
-                    name: Some(form_name.get_untracked()),
-                    role: Some(form_role.get_untracked()),
-                    personality: Some(form_personality.get_untracked()),
-                    system_prompt: Some(form_system_prompt.get_untracked()),
-                    greeting: Some(form_greeting.get_untracked()),
+                    name: Some(name_val),
+                    role: Some(role_val),
+                    personality: Some(personality_val),
+                    system_prompt: Some(system_prompt_val),
+                    greeting: Some(greeting_val),
                 })
                 .await
             } else {
                 create_character(NewCharacter {
-                    name: form_name.get_untracked(),
-                    role: Some(form_role.get_untracked()).filter(|s| !s.is_empty()),
-                    personality: Some(form_personality.get_untracked()).filter(|s| !s.is_empty()),
-                    system_prompt: Some(form_system_prompt.get_untracked())
-                        .filter(|s| !s.is_empty()),
-                    greeting: Some(form_greeting.get_untracked()).filter(|s| !s.is_empty()),
+                    name: name_val,
+                    role: Some(role_val).filter(|s| !s.is_empty()),
+                    personality: Some(personality_val).filter(|s| !s.is_empty()),
+                    system_prompt: Some(system_prompt_val).filter(|s| !s.is_empty()),
+                    greeting: Some(greeting_val).filter(|s| !s.is_empty()),
                 })
                 .await
             };
@@ -272,7 +281,7 @@ pub fn CharactersPage() -> impl IntoView {
             let character = match saved {
                 Ok(c) => c,
                 Err(e) => {
-                    saving.set(false);
+                    let _ = saving.try_set(false);
                     toast_inner.error(format!("Save failed: {e}"));
                     return;
                 }
@@ -299,15 +308,15 @@ pub fn CharactersPage() -> impl IntoView {
                 }
             }
 
-            saving.set(false);
-            toast_inner.success(if is_editing.get_untracked() {
+            let _ = saving.try_set(false);
+            toast_inner.success(if was_editing {
                 "Character updated"
             } else {
                 "Character created"
             });
-            dialog_open.set(false);
-            editing_character.set(None);
-            version.update(|v| *v += 1);
+            let _ = dialog_open.try_set(false);
+            let _ = editing_character.try_set(None);
+            let _ = version.try_update(|v| *v += 1);
         });
     });
 
@@ -332,7 +341,10 @@ pub fn CharactersPage() -> impl IntoView {
 
         let toast_generate = toast_generate.clone();
         leptos::task::spawn_local(async move {
-            let stale = move || ai_request.get_untracked() != token || !ai_open.get_untracked();
+            let stale = move || {
+                ai_request.try_get_untracked() != Some(token)
+                    || ai_open.try_get_untracked() != Some(true)
+            };
 
             match generate_character(provider_id, model, description).await {
                 Ok(draft) => {
@@ -341,51 +353,52 @@ pub fn CharactersPage() -> impl IntoView {
                     }
                     let sys = draft.system_prompt.unwrap_or_default();
                     let greet = draft.greeting.unwrap_or_default();
-                    form_name.set(draft.name.clone());
-                    form_role.set(draft.role.unwrap_or_default());
-                    form_personality.set(draft.personality.unwrap_or_default());
-                    form_system_prompt.set(sys.clone());
-                    form_greeting.set(greet.clone());
-                    name_error.set(None);
+                    let _ = form_name.try_set(draft.name.clone());
+                    let _ = form_role.try_set(draft.role.unwrap_or_default());
+                    let _ = form_personality.try_set(draft.personality.unwrap_or_default());
+                    let _ = form_system_prompt.try_set(sys.clone());
+                    let _ = form_greeting.try_set(greet.clone());
+                    let _ = name_error.try_set(None);
                     // Open Advanced section if AI populated system prompt or greeting
                     // so the user can review them immediately, and keep form_snapshot
                     // empty so accidental Escape guards against losing the draft.
                     if !sys.trim().is_empty() || !greet.trim().is_empty() {
-                        advanced_open.set(true);
+                        let _ = advanced_open.try_set(true);
                     }
-                    ai_success.set(Some(format!(
+                    let _ = ai_success.try_set(Some(format!(
                         "Draft ready: \"{}\". Click \"Use these details\" to review and save.",
                         draft.name
                     )));
                     toast_generate.success(format!("Generated \"{}\"", draft.name));
-                    ai_generating.set(false);
+                    let _ = ai_generating.try_set(false);
                 }
                 Err(e) => {
                     if stale() {
                         return;
                     }
-                    ai_error.set(Some(e.to_string()));
-                    ai_generating.set(false);
+                    let _ = ai_error.try_set(Some(e.to_string()));
+                    let _ = ai_generating.try_set(false);
                 }
             }
         });
     });
 
     let toast_chat = toast.clone();
+    let navigate = leptos_router::hooks::use_navigate();
     let start_chat = Callback::new(move |character_id: Uuid| {
         if starting_chat.get_untracked().is_some() {
             return;
         }
         starting_chat.set(Some(character_id));
         let toast_inner = toast_chat.clone();
+        let navigate = navigate.clone();
         leptos::task::spawn_local(async move {
             match create_chat_session(character_id).await {
                 Ok(session) => {
-                    let navigate = leptos_router::hooks::use_navigate();
                     navigate(format!("/chat/{}", session.id).as_str(), Default::default());
                 }
                 Err(e) => {
-                    starting_chat.set(None);
+                    let _ = starting_chat.try_set(None);
                     toast_inner.error(format!("Couldn't start chat: {e}. Try again."));
                 }
             }
@@ -409,7 +422,7 @@ pub fn CharactersPage() -> impl IntoView {
                         "Duplicated text fields as {} (avatar not copied)",
                         c.name
                     ));
-                    version.update(|v| *v += 1);
+                    let _ = version.try_update(|v| *v += 1);
                 }
                 Err(e) => toast_inner.error(format!("Duplicate failed: {e}")),
             }
@@ -493,15 +506,11 @@ pub fn CharactersPage() -> impl IntoView {
                     <div>
                         <div class="flex items-center gap-2.5">
                             <h1 class="text-2xl font-bold tracking-tight sm:text-3xl">"Characters"</h1>
-                            <Transition>
-                                {move || Suspend::new(async move {
-                                    characters_res.await.ok().filter(|l| !l.is_empty()).map(|l| view! {
-                                        <span class="rounded-full bg-primary/12 px-2.5 py-0.5 text-xs font-semibold text-primary tabular-nums">
-                                            {l.len()}
-                                        </span>
-                                    })
-                                })}
-                            </Transition>
+                            {move || characters_res.get().and_then(|r| r.ok()).filter(|l| !l.is_empty()).map(|l| view! {
+                                <span class="rounded-full bg-primary/12 px-2.5 py-0.5 text-xs font-semibold text-primary tabular-nums">
+                                    {l.len()}
+                                </span>
+                            })}
                         </div>
                         <p class="mt-1 text-sm text-muted-foreground">
                             "Create and manage the personas you chat with."
@@ -564,13 +573,12 @@ pub fn CharactersPage() -> impl IntoView {
                     </div>
                 </header>
 
-                <Transition fallback=|| view! { <CharactersSkeleton /> }>
-                    {move || Suspend::new(async move {
-                        match characters_res.await {
-                            Ok(list) if list.is_empty() => view! {
-                                <CharactersEmpty on_create=open_create on_import=trigger_import />
-                            }.into_any(),
-                            Ok(list) => {
+                {move || match characters_res.get() {
+                    None => view! { <CharactersSkeleton /> }.into_any(),
+                    Some(Ok(list)) if list.is_empty() => view! {
+                        <CharactersEmpty on_create=open_create on_import=trigger_import />
+                    }.into_any(),
+                    Some(Ok(list)) => {
                                 let all = StoredValue::new(list);
                                 let filtered = Memo::new(move |_| {
                                     let q = query.get().trim().to_lowercase();
@@ -629,7 +637,7 @@ pub fn CharactersPage() -> impl IntoView {
                                     </Show>
                                 }.into_any()
                             }
-                            Err(e) => view! {
+                            Some(Err(e)) => view! {
                                 <div role="alert" class="rounded-2xl border border-destructive/30 bg-destructive/8 p-5">
                                     <h2 class="text-sm font-semibold text-destructive">"Couldn't load characters"</h2>
                                     <p class="mt-1 break-words text-sm text-muted-foreground">{e.to_string()}</p>
@@ -642,9 +650,7 @@ pub fn CharactersPage() -> impl IntoView {
                                     </button>
                                 </div>
                             }.into_any(),
-                        }
-                    })}
-                </Transition>
+                        }}
             </div>
 
             // ---- Create / edit dialog ----

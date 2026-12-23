@@ -77,7 +77,9 @@ fn SheetContent(
     let overlay = OverlayGuard::new();
     let fixed = side.fixed_classes();
     let enter = side.enter_animation();
-    let request_close = move || open.set(false);
+    let request_close = move || {
+        let _ = open.try_set(false);
+    };
 
     let escape_handle = leptos::leptos_dom::helpers::window_event_listener(
         leptos::ev::keydown,

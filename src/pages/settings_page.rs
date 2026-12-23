@@ -26,12 +26,14 @@ pub fn SettingsPage() -> impl IntoView {
     let active_tab = RwSignal::new("providers".to_string());
 
     let providers_version = RwSignal::new(0u32);
-    let providers_resource = Resource::new(
-        move || providers_version.get(),
-        |_| async move { list_providers().await },
-    );
+    // LocalResource (not server-streamed `Resource` + `<Transition>`): avoids
+    // SSR/client hydration mismatches on `/settings`.
+    let providers_resource = LocalResource::new(move || {
+        let _ = providers_version.get();
+        async move { list_providers().await }
+    });
 
-    let settings_resource = Resource::new(|| (), |_| async move { get_settings().await });
+    let settings_resource = LocalResource::new(|| async move { get_settings().await });
 
     let theme_value = RwSignal::new(theme::DEFAULT_THEME.to_string());
     Effect::new(move |_| {
@@ -188,6 +190,9 @@ pub fn SettingsPage() -> impl IntoView {
         let toast_inner = toast_save.clone();
         saving.set(true);
 
+        let name_val = prov_form_name.get_untracked();
+        let url_val = prov_form_url.get_untracked();
+        let is_default_val = prov_form_default.get_untracked();
         leptos::task::spawn_local(async move {
             let result = if let Some(existing) = editing {
                 let api_key = match (provider_type.clone(), key_action.as_str()) {
@@ -197,37 +202,37 @@ pub fn SettingsPage() -> impl IntoView {
                 };
                 update_provider(UpdateProvider {
                     id: existing.id,
-                    name: Some(prov_form_name.get_untracked()),
+                    name: Some(name_val),
                     provider_type: Some(provider_type),
-                    api_url: Some(prov_form_url.get_untracked()),
+                    api_url: Some(url_val),
                     api_key,
-                    is_default: Some(prov_form_default.get_untracked()),
+                    is_default: Some(is_default_val),
                 })
                 .await
                 .map(|_| "Provider updated")
             } else {
                 create_provider(NewProvider {
-                    name: prov_form_name.get_untracked(),
+                    name: name_val,
                     provider_type,
-                    api_url: prov_form_url.get_untracked(),
+                    api_url: url_val,
                     api_key: key,
-                    is_default: prov_form_default.get_untracked(),
+                    is_default: is_default_val,
                 })
                 .await
                 .map(|_| "Provider added")
             };
 
-            saving.set(false);
+            let _ = saving.try_set(false);
             match result {
                 Ok(msg) => {
                     toast_inner.success(msg);
-                    provider_dialog_open.set(false);
-                    editing_provider.set(None);
-                    providers_version.update(|v| *v += 1);
+                    let _ = provider_dialog_open.try_set(false);
+                    let _ = editing_provider.try_set(None);
+                    let _ = providers_version.try_update(|v| *v += 1);
                 }
                 Err(e) => {
                     let message = format!("Save failed: {e}");
-                    prov_save_error.set(Some(message.clone()));
+                    let _ = prov_save_error.try_set(Some(message.clone()));
                     toast_inner.error(message);
                 }
             }
@@ -248,7 +253,7 @@ pub fn SettingsPage() -> impl IntoView {
                     match delete_provider(id).await {
                         Ok(()) => {
                             toast_inner.success("Provider removed");
-                            providers_version.update(|v| *v += 1);
+                            let _ = providers_version.try_update(|v| *v += 1);
                         }
                         Err(e) => toast_inner.error(format!("Delete failed: {e}")),
                     }
@@ -279,12 +284,12 @@ pub fn SettingsPage() -> impl IntoView {
                         }
                         ConnectionStatus::Testing => {}
                     }
-                    statuses.update(|m| {
+                    let _ = statuses.try_update(|m| {
                         m.insert(id, status);
                     });
                 }
                 Err(e) => {
-                    statuses.update(|m| {
+                    let _ = statuses.try_update(|m| {
                         m.insert(id, ConnectionStatus::Failed(e.to_string()));
                     });
                     toast_inner.error(format!("Test failed: {e}"));
@@ -341,18 +346,18 @@ pub fn SettingsPage() -> impl IntoView {
         settings_save_error.set(None);
         leptos::task::spawn_local(async move {
             let res = update_settings(draft.clone()).await;
-            general_saving.set(false);
+            let _ = general_saving.try_set(false);
             match res {
                 Ok(()) => {
-                    settings_saved_sig.set(draft);
-                    settings_save_status.set(Some("Settings saved.".to_string()));
-                    settings_save_error.set(None);
+                    let _ = settings_saved_sig.try_set(draft);
+                    let _ = settings_save_status.try_set(Some("Settings saved.".to_string()));
+                    let _ = settings_save_error.try_set(None);
                     toast_inner.success("Settings saved");
                 }
                 Err(e) => {
                     let message = format!("Save failed: {e}");
-                    settings_save_error.set(Some(message.clone()));
-                    settings_save_status.set(None);
+                    let _ = settings_save_error.try_set(Some(message.clone()));
+                    let _ = settings_save_status.try_set(None);
                     toast_inner.error(message);
                 }
             }
@@ -433,32 +438,29 @@ pub fn SettingsPage() -> impl IntoView {
                                 description="Connect to Ollama or any OpenAI-compatible endpoint. You can switch between them at any time."
                             >
                                 <div class="space-y-3">
-                                    <Transition fallback=|| view! { <ProvidersSkeleton /> }>
-                                        {move || Suspend::new(async move {
-                                            match providers_resource.await {
-                                                Ok(list) if list.is_empty() => view! { <ProvidersEmpty /> }.into_any(),
-                                                Ok(list) => view! {
-                                                    <div class="space-y-3">
-                                                        {list.into_iter().map(|p| view! {
-                                                            <ProviderCard
-                                                                provider=p
-                                                                statuses=statuses
-                                                                on_edit=open_edit_provider
-                                                                on_delete=request_delete_provider
-                                                                on_test=test_connection
-                                                            />
-                                                        }).collect::<Vec<_>>()}
-                                                    </div>
-                                                }.into_any(),
-                                                Err(e) => view! {
-                                                    <div role="alert" class="space-y-3 rounded-2xl border border-destructive/30 bg-destructive/8 p-4 text-sm text-destructive">
-                                                        <p class="break-words">"Failed to load providers: " {e.to_string()}</p>
-                                                        <button type="button" class=BTN_OUTLINE on:click=move |_| providers_version.update(|v| *v += 1)>"Retry"</button>
-                                                    </div>
-                                                }.into_any(),
-                                            }
-                                        })}
-                                    </Transition>
+                                    {move || match providers_resource.get() {
+                                        None => view! { <ProvidersSkeleton /> }.into_any(),
+                                        Some(Ok(list)) if list.is_empty() => view! { <ProvidersEmpty /> }.into_any(),
+                                        Some(Ok(list)) => view! {
+                                            <div class="space-y-3">
+                                                {list.into_iter().map(|p| view! {
+                                                    <ProviderCard
+                                                        provider=p
+                                                        statuses=statuses
+                                                        on_edit=open_edit_provider
+                                                        on_delete=request_delete_provider
+                                                        on_test=test_connection
+                                                    />
+                                                }).collect::<Vec<_>>()}
+                                            </div>
+                                        }.into_any(),
+                                        Some(Err(e)) => view! {
+                                            <div role="alert" class="space-y-3 rounded-2xl border border-destructive/30 bg-destructive/8 p-4 text-sm text-destructive">
+                                                <p class="break-words">"Failed to load providers: " {e.to_string()}</p>
+                                                <button type="button" class=BTN_OUTLINE on:click=move |_| providers_version.update(|v| *v += 1)>"Retry"</button>
+                                            </div>
+                                        }.into_any(),
+                                    }}
 
                                     <button
                                         type="button"
@@ -479,66 +481,64 @@ pub fn SettingsPage() -> impl IntoView {
                                 title="General"
                                 description="Your name and system prompt are applied whenever a reply is generated."
                             >
-                                <Transition fallback=|| view! {
-                                    <div class="space-y-6">
-                                        <div class="h-16 animate-pulse rounded-2xl bg-muted"></div>
-                                        <div class="h-40 animate-pulse rounded-2xl bg-muted"></div>
+                                <Show
+                                    when=move || settings_resource.get().is_some()
+                                    fallback=|| view! {
+                                        <div class="space-y-6">
+                                            <div class="h-16 animate-pulse rounded-2xl bg-muted"></div>
+                                            <div class="h-40 animate-pulse rounded-2xl bg-muted"></div>
+                                        </div>
+                                    }
+                                >
+                                    <div class="space-y-6 rounded-2xl border border-border/80 bg-card p-5 shadow-xs sm:p-6">
+                                        <Field
+                                            label="Your name"
+                                            for_id="set-user-name"
+                                            hint="Used to replace the {{user}} placeholder in prompts."
+                                        >
+                                            <input
+                                                id="set-user-name"
+                                                class=INPUT
+                                                placeholder="User"
+                                                prop:value=move || settings_draft.get().user_name
+                                                on:input=move |ev| {
+                                                    let input = ev.target().unwrap().unchecked_into::<leptos::web_sys::HtmlInputElement>();
+                                                    settings_draft.update(|s| s.user_name = input.value());
+                                                    settings_save_status.set(None);
+                                                    settings_save_error.set(None);
+                                                }
+                                            />
+                                        </Field>
+
+                                        <Field
+                                            label="Default system prompt"
+                                            for_id="set-system-prompt"
+                                            hint="Used when a character doesn't define its own. Supports {{char}} and {{user}}."
+                                        >
+                                            <textarea
+                                                id="set-system-prompt"
+                                                class=format!("{} min-h-[160px] resize-y leading-relaxed", INPUT)
+                                                prop:value=move || settings_draft.get().default_system_prompt
+                                                on:input=move |ev| {
+                                                    let input = ev.target().unwrap().unchecked_into::<leptos::web_sys::HtmlTextAreaElement>();
+                                                    settings_draft.update(|s| s.default_system_prompt = input.value());
+                                                    settings_save_status.set(None);
+                                                    settings_save_error.set(None);
+                                                }
+                                            />
+                                        </Field>
+
+                                        <SettingsSaveBar
+                                            dirty=settings_dirty
+                                            saving=general_saving.into()
+                                            blocked=Signal::derive(|| false)
+                                            status=settings_save_status.into()
+                                            error=settings_save_error.into()
+                                            on_reset=Callback::new(move |_| reset_draft_to_saved())
+                                            on_save=save_general
+                                        />
                                     </div>
-                                }>
-                                    {move || Suspend::new(async move {
-                                        let _ = settings_resource.await;
-                                        view! {
-                                            <div class="space-y-6 rounded-2xl border border-border/80 bg-card p-5 shadow-xs sm:p-6">
-                                                <Field
-                                                    label="Your name"
-                                                    for_id="set-user-name"
-                                                    hint="Used to replace the {{user}} placeholder in prompts."
-                                                >
-                                                    <input
-                                                        id="set-user-name"
-                                                        class=INPUT
-                                                        placeholder="User"
-                                                        prop:value=move || settings_draft.get().user_name
-                                                        on:input=move |ev| {
-                                                            let input = ev.target().unwrap().unchecked_into::<leptos::web_sys::HtmlInputElement>();
-                                                            settings_draft.update(|s| s.user_name = input.value());
-                                                            settings_save_status.set(None);
-                                                            settings_save_error.set(None);
-                                                        }
-                                                    />
-                                                </Field>
-
-                                                <Field
-                                                    label="Default system prompt"
-                                                    for_id="set-system-prompt"
-                                                    hint="Used when a character doesn't define its own. Supports {{char}} and {{user}}."
-                                                >
-                                                    <textarea
-                                                        id="set-system-prompt"
-                                                        class=format!("{} min-h-[160px] resize-y leading-relaxed", INPUT)
-                                                        prop:value=move || settings_draft.get().default_system_prompt
-                                                        on:input=move |ev| {
-                                                            let input = ev.target().unwrap().unchecked_into::<leptos::web_sys::HtmlTextAreaElement>();
-                                                            settings_draft.update(|s| s.default_system_prompt = input.value());
-                                                            settings_save_status.set(None);
-                                                            settings_save_error.set(None);
-                                                        }
-                                                    />
-                                                </Field>
-
-                                                <SettingsSaveBar
-                                                    dirty=settings_dirty
-                                                    saving=general_saving.into()
-                                                    blocked=Signal::derive(|| false)
-                                                    status=settings_save_status.into()
-                                                    error=settings_save_error.into()
-                                                    on_reset=Callback::new(move |_| reset_draft_to_saved())
-                                                    on_save=save_general
-                                                />
-                                            </div>
-                                        }
-                                    })}
-                                </Transition>
+                                </Show>
                             </SettingsSection>
                         </Show>
 
@@ -549,105 +549,103 @@ pub fn SettingsPage() -> impl IntoView {
                                 title="Chat & Sampling"
                                 description="Control how responses are generated and displayed."
                             >
-                                <Transition fallback=|| view! {
-                                    <div class="space-y-6">
-                                        <div class="h-16 animate-pulse rounded-2xl bg-muted"></div>
-                                        <div class="h-24 animate-pulse rounded-2xl bg-muted"></div>
-                                    </div>
-                                }>
-                                    {move || Suspend::new(async move {
-                                        let _ = settings_resource.await;
-                                        view! {
-                                            <div class="space-y-6 rounded-2xl border border-border/80 bg-card p-5 shadow-xs sm:p-6">
-                                                <ToggleRow
-                                                    title="Show reasoning"
-                                                    description="Display the model's thinking process in a collapsible panel for reasoning models."
-                                                    checked=Signal::derive(move || settings_draft.get().render_thinking)
-                                                    on_toggle=Callback::new(move |checked: bool| {
-                                                        settings_draft.update(|s| s.render_thinking = checked);
-                                                        settings_save_status.set(None);
-                                                        settings_save_error.set(None);
-                                                    })
-                                                />
+                                <Show
+                                    when=move || settings_resource.get().is_some()
+                                    fallback=|| view! {
+                                        <div class="space-y-6">
+                                            <div class="h-16 animate-pulse rounded-2xl bg-muted"></div>
+                                            <div class="h-24 animate-pulse rounded-2xl bg-muted"></div>
+                                        </div>
+                                    }
+                                >
+                                    <div class="space-y-6 rounded-2xl border border-border/80 bg-card p-5 shadow-xs sm:p-6">
+                                        <ToggleRow
+                                            title="Show reasoning"
+                                            description="Display the model's thinking process in a collapsible panel for reasoning models."
+                                            checked=Signal::derive(move || settings_draft.get().render_thinking)
+                                            on_toggle=Callback::new(move |checked: bool| {
+                                                settings_draft.update(|s| s.render_thinking = checked);
+                                                settings_save_status.set(None);
+                                                settings_save_error.set(None);
+                                            })
+                                        />
 
-                                                <SliderField
-                                                    label="Temperature"
-                                                    hint="Higher values make output more creative; lower values make it more focused."
-                                                    min=0.0 max=2.0 step=0.05
-                                                    value=Signal::derive(move || settings_draft.get().temperature)
-                                                    on_input=Callback::new(move |v: f32| {
-                                                        settings_draft.update(|s| s.temperature = v);
-                                                        settings_save_status.set(None);
-                                                        settings_save_error.set(None);
-                                                    })
-                                                />
+                                        <SliderField
+                                            label="Temperature"
+                                            hint="Higher values make output more creative; lower values make it more focused."
+                                            min=0.0 max=2.0 step=0.05
+                                            value=Signal::derive(move || settings_draft.get().temperature)
+                                            on_input=Callback::new(move |v: f32| {
+                                                settings_draft.update(|s| s.temperature = v);
+                                                settings_save_status.set(None);
+                                                settings_save_error.set(None);
+                                            })
+                                        />
 
-                                                <SliderField
-                                                    label="Top-p (nucleus sampling)"
-                                                    hint="Limits sampling to the most likely tokens. Set to 1.0 to disable."
-                                                    min=0.0 max=1.0 step=0.01
-                                                    value=Signal::derive(move || settings_draft.get().top_p)
-                                                    on_input=Callback::new(move |v: f32| {
-                                                        settings_draft.update(|s| s.top_p = v);
-                                                        settings_save_status.set(None);
-                                                        settings_save_error.set(None);
-                                                    })
-                                                />
+                                        <SliderField
+                                            label="Top-p (nucleus sampling)"
+                                            hint="Limits sampling to the most likely tokens. Set to 1.0 to disable."
+                                            min=0.0 max=1.0 step=0.01
+                                            value=Signal::derive(move || settings_draft.get().top_p)
+                                            on_input=Callback::new(move |v: f32| {
+                                                settings_draft.update(|s| s.top_p = v);
+                                                settings_save_status.set(None);
+                                                settings_save_error.set(None);
+                                            })
+                                        />
 
-                                                <Field
-                                                    label="Max tokens"
-                                                    for_id="set-max-tokens"
-                                                    hint="Maximum length of a reply. Leave empty for the provider default."
-                                                    error=Signal::derive(move || max_tokens_error.get().unwrap_or_default())
-                                                >
-                                                    <input
-                                                        id="set-max-tokens"
-                                                        class=INPUT
-                                                        r#type="number"
-                                                        min="1"
-                                                        placeholder="Unlimited"
-                                                        prop:value=move || max_tokens_input.get()
-                                                        aria-invalid=move || max_tokens_error.get().is_some().to_string()
-                                                        on:input=move |ev| {
-                                                            let input = ev.target().unwrap().unchecked_into::<leptos::web_sys::HtmlInputElement>();
-                                                            let val = input.value();
-                                                            max_tokens_input.set(val.clone());
-                                                            settings_save_status.set(None);
-                                                            settings_save_error.set(None);
-                                                            let trimmed = val.trim();
-                                                            if trimmed.is_empty() {
+                                        <Field
+                                            label="Max tokens"
+                                            for_id="set-max-tokens"
+                                            hint="Maximum length of a reply. Leave empty for the provider default."
+                                            error=Signal::derive(move || max_tokens_error.get().unwrap_or_default())
+                                        >
+                                            <input
+                                                id="set-max-tokens"
+                                                class=INPUT
+                                                r#type="number"
+                                                min="1"
+                                                placeholder="Unlimited"
+                                                prop:value=move || max_tokens_input.get()
+                                                aria-invalid=move || max_tokens_error.get().is_some().to_string()
+                                                on:input=move |ev| {
+                                                    let input = ev.target().unwrap().unchecked_into::<leptos::web_sys::HtmlInputElement>();
+                                                    let val = input.value();
+                                                    max_tokens_input.set(val.clone());
+                                                    settings_save_status.set(None);
+                                                    settings_save_error.set(None);
+                                                    let trimmed = val.trim();
+                                                    if trimmed.is_empty() {
+                                                        max_tokens_error.set(None);
+                                                        settings_draft.update(|s| s.max_tokens = None);
+                                                    } else {
+                                                        match trimmed.parse::<u32>() {
+                                                            Ok(value) if value > 0 => {
                                                                 max_tokens_error.set(None);
-                                                                settings_draft.update(|s| s.max_tokens = None);
-                                                            } else {
-                                                                match trimmed.parse::<u32>() {
-                                                                    Ok(value) if value > 0 => {
-                                                                        max_tokens_error.set(None);
-                                                                        settings_draft.update(|s| s.max_tokens = Some(value));
-                                                                    }
-                                                                    _ => {
-                                                                        max_tokens_error.set(Some(
-                                                                            "Enter a whole number greater than zero and no larger than 4,294,967,295, or leave it blank.".to_string()
-                                                                        ));
-                                                                    }
-                                                                }
+                                                                settings_draft.update(|s| s.max_tokens = Some(value));
+                                                            }
+                                                            _ => {
+                                                                max_tokens_error.set(Some(
+                                                                    "Enter a whole number greater than zero and no larger than 4,294,967,295, or leave it blank.".to_string()
+                                                                ));
                                                             }
                                                         }
-                                                    />
-                                                </Field>
+                                                    }
+                                                }
+                                            />
+                                        </Field>
 
-                                                <SettingsSaveBar
-                                                    dirty=settings_dirty
-                                                    saving=general_saving.into()
-                                                    blocked=Signal::derive(move || max_tokens_error.get().is_some())
-                                                    status=settings_save_status.into()
-                                                    error=settings_save_error.into()
-                                                    on_reset=Callback::new(move |_| reset_draft_to_saved())
-                                                    on_save=save_general
-                                                />
-                                            </div>
-                                        }
-                                    })}
-                                </Transition>
+                                        <SettingsSaveBar
+                                            dirty=settings_dirty
+                                            saving=general_saving.into()
+                                            blocked=Signal::derive(move || max_tokens_error.get().is_some())
+                                            status=settings_save_status.into()
+                                            error=settings_save_error.into()
+                                            on_reset=Callback::new(move |_| reset_draft_to_saved())
+                                            on_save=save_general
+                                        />
+                                    </div>
+                                </Show>
                             </SettingsSection>
                         </Show>
 

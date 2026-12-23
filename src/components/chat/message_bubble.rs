@@ -818,7 +818,7 @@ fn CopyButton(#[prop(into)] text: Signal<String>) -> impl IntoView {
                         match wasm_bindgen_futures::JsFuture::from(promise).await {
                             Ok(_) => {
                                 let _ = copied.try_set(true);
-                                if let Some(prev) = timer.get_value() {
+                                if let Some(prev) = timer.try_get_value().flatten() {
                                     prev.clear();
                                 }
                                 let handle = leptos::leptos_dom::helpers::set_timeout_with_handle(
@@ -828,7 +828,7 @@ fn CopyButton(#[prop(into)] text: Signal<String>) -> impl IntoView {
                                     std::time::Duration::from_millis(1400),
                                 )
                                 .ok();
-                                timer.set_value(handle);
+                                let _ = timer.try_set_value(handle);
                             }
                             Err(_) => toast.error("Couldn't copy to clipboard"),
                         }

@@ -41,12 +41,12 @@ pub fn ChatHeader(
         leptos::task::spawn_local(async move {
             match create_chat_session(c.id).await {
                 Ok(session) => {
-                    starting_new.set(false);
-                    info_open.set(false);
+                    let _ = starting_new.try_set(false);
+                    let _ = info_open.try_set(false);
                     navigate(format!("/chat/{}", session.id).as_str(), Default::default());
                 }
                 Err(e) => {
-                    starting_new.set(false);
+                    let _ = starting_new.try_set(false);
                     toast.error(format!("Couldn't start chat: {e}"));
                 }
             }
