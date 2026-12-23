@@ -155,7 +155,11 @@ impl GenerationTracker {
                 Ok(stream) => {
                     // The server persists the user turn before returning the
                     // assistant stream, so this is the submission acknowledgement.
-                    on_accepted.run(());
+                    // `try_run` (not `run`): these callbacks are owned by the page
+                    // that started the generation, which may already be disposed if
+                    // the user navigated away mid-stream. A disposed callback is a
+                    // harmless no-op instead of a panic.
+                    on_accepted.try_run(());
                     phase.set(GenerationPhase::Streaming);
                     consume_stream(stream, content, prop_calls, phase).await
                 }
@@ -200,7 +204,7 @@ impl GenerationTracker {
                     )),
                 }
             }
-            on_finish.run(session_id);
+            on_finish.try_run(session_id);
         });
     }
 
