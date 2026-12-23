@@ -243,6 +243,59 @@ pub async fn edit_user_message(
     .map_err(|e| ServerFnError::new(format!("Failed to edit message: {e}")))
 }
 
+/// Check whether a generation is currently running on the server for this
+/// session. Used after a page refresh or when opening a chat in a second tab.
+#[server(GetActiveGeneration, "/api")]
+pub async fn get_active_generation(
+    session_id: Uuid,
+) -> Result<Option<crate::models::message::ActiveGenerationInfo>, ServerFnError> {
+    use crate::services::generation;
+    Ok(generation::active_info(session_id))
+}
+
+/// Re-attach to an in-flight generation for `session_id`, streaming any tokens
+/// already generated followed by live tokens until completion. If the
+/// generation already finished before this request arrived, returns an empty
+/// stream so the client immediately reconciles against persisted history.
+#[server(ResumeChatStream, "/api", input = Json, output = StreamingText)]
+pub async fn resume_chat_stream(session_id: Uuid) -> Result<TextStream, ServerFnError> {
+    use crate::models::message::GENERATION_TERMINAL_PREFIX;
+    use crate::services::generation;
+
+    let subscription = generation::subscribe(session_id);
+    let text_stream = async_stream::stream! {
+        let Some(mut sub) = subscription else {
+            return;
+        };
+        if !sub.snapshot.is_empty() {
+            yield Ok(sub.snapshot);
+        }
+        if let Some(terminal) = sub.terminal_frame {
+            yield Ok(terminal);
+            return;
+        }
+        loop {
+            match sub.rx.recv().await {
+                Ok(chunk) => {
+                    let is_terminal = chunk.starts_with(GENERATION_TERMINAL_PREFIX);
+                    yield Ok(chunk);
+                    if is_terminal {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    // Client fell behind; continue receiving and let the final
+                    // DB reconciliation on finish settle the exact history.
+                    continue;
+                }
+            }
+        }
+    };
+
+    Ok(TextStream::new(text_stream))
+}
+
 /// Cancel the in-flight generation for a session, if any. The server aborts
 /// the provider request and persists whatever partial reply was streamed so
 /// far; the client's stream then ends with a `stopped` terminal receipt.
@@ -303,7 +356,8 @@ async fn stream_reply(
 
     // Register before awaiting the provider. Cancellation also races the
     // initial connection / response-headers / first-byte wait below.
-    let (generation_id, mut cancel_rx) = crate::services::generation::begin(session_id);
+    let (generation_id, mut cancel_rx, publisher) =
+        crate::services::generation::begin(session_id, provider_id, model.clone());
 
     // Channel that forwards streamed chunks from the background generation to
     // the connected client. The buffer lets the background task keep running
@@ -313,8 +367,9 @@ async fn stream_reply(
 
     // The generation runs to completion in its own task, fully decoupled from
     // the client connection. When the client navigates away (or the tab is
-    // closed) the response stream below is dropped, but this task keeps
-    // accumulating and persists the reply so it is never lost from history.
+    // refreshed/closed) the response stream below is dropped, but this task
+    // keeps accumulating, broadcasts to any re-attached client, and persists
+    // the reply so it is never lost from history.
     tokio::spawn(async move {
         use crate::models::message::{
             GenerationOutcome, GenerationReceipt, GENERATION_TERMINAL_PREFIX,
@@ -334,6 +389,7 @@ async fn stream_reply(
             ($text:expr) => {{
                 let t = $text;
                 accumulated.push_str(&t);
+                publisher.push_chunk(&t);
                 let _ = chunk_tx.send(t).await;
             }};
         }
@@ -453,9 +509,9 @@ async fn stream_reply(
         };
         let json =
             serde_json::to_string(&receipt).expect("generation receipt serialization cannot fail");
-        let _ = chunk_tx
-            .send(format!("{GENERATION_TERMINAL_PREFIX}{json}"))
-            .await;
+        let terminal_frame = format!("{GENERATION_TERMINAL_PREFIX}{json}");
+        publisher.push_terminal(&terminal_frame);
+        let _ = chunk_tx.send(terminal_frame).await;
     });
 
     // The response stream only forwards chunks from the background generation

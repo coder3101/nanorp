@@ -50,7 +50,7 @@
 }
 
 /* -----------------------------------------------------------------------------
- * Design tokens — shadcn/ui palette (zinc neutrals, high-contrast primary).
+ * Design tokens — NanoRP midnight-slate & electric-cyan identity.
  * Exposed to Tailwind as color utilities via @theme so classes like
  * `bg-background`, `text-foreground`, `border-border`, `bg-primary`, etc. work.
  * -------------------------------------------------------------------------- */
@@ -74,66 +74,73 @@
   --color-border: hsl(var(--border));
   --color-input: hsl(var(--input));
   --color-ring: hsl(var(--ring));
+  --color-sidebar: hsl(var(--sidebar));
 
   --radius-lg: var(--radius);
   --radius-md: calc(var(--radius) - 2px);
   --radius-sm: calc(var(--radius) - 4px);
 
-  --font-sans: Inter, system-ui, -apple-system, sans-serif;
+  --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
 
-  --animate-fade-in: fade-in 0.2s ease-out;
-  --animate-fade-out: fade-out 0.2s ease-in;
-  --animate-slide-in-from-bottom: slide-in-from-bottom 0.3s ease-out;
-  --animate-slide-out-to-bottom: slide-out-to-bottom 0.3s ease-in;
-  --animate-slide-in-from-left: slide-in-from-left 0.25s ease-out;
-  --animate-slide-in-from-right: slide-in-from-right 0.25s ease-out;
-  --animate-slide-in-from-top: slide-in-from-top 0.25s ease-out;
+  --animate-fade-in: fade-in 0.18s ease-out;
+  --animate-fade-out: fade-out 0.15s ease-in;
+  --animate-scale-in: scale-in 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-slide-in-from-bottom: slide-in-from-bottom 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-slide-out-to-bottom: slide-out-to-bottom 0.2s ease-in;
+  --animate-slide-in-from-left: slide-in-from-left 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-slide-in-from-right: slide-in-from-right 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-slide-in-from-top: slide-in-from-top 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Raw HSL channel values consumed by the tokens above. */
+/* Raw HSL channel values consumed by the tokens above.
+ * Light mode: cool alabaster canvas, crisp white cards, ocean-cyan primary. */
 :root {
-  --background: 0 0% 100%;
-  --foreground: 240 10% 3.9%;
+  --background: 210 33% 98%;
+  --foreground: 222 47% 11%;
+  --sidebar: 214 32% 95%;
   --card: 0 0% 100%;
-  --card-foreground: 240 10% 3.9%;
+  --card-foreground: 222 47% 11%;
   --popover: 0 0% 100%;
-  --popover-foreground: 240 10% 3.9%;
-  --primary: 240 5.9% 10%;
-  --primary-foreground: 0 0% 98%;
-  --secondary: 240 4.8% 95.9%;
-  --secondary-foreground: 240 5.9% 10%;
-  --muted: 240 4.8% 95.9%;
-  --muted-foreground: 240 3.8% 46.1%;
-  --accent: 240 4.8% 95.9%;
-  --accent-foreground: 240 5.9% 10%;
-  --destructive: 0 84.2% 60.2%;
-  --destructive-foreground: 0 0% 98%;
-  --border: 240 5.9% 90%;
-  --input: 240 5.9% 90%;
-  --ring: 240 5.9% 10%;
-  --radius: 0.5rem;
+  --popover-foreground: 222 47% 11%;
+  --primary: 194 85% 36%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 214 28% 93%;
+  --secondary-foreground: 222 47% 14%;
+  --muted: 214 26% 93%;
+  --muted-foreground: 215 18% 43%;
+  --accent: 212 32% 92%;
+  --accent-foreground: 222 47% 11%;
+  --destructive: 0 76% 52%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 214 24% 88%;
+  --input: 214 24% 85%;
+  --ring: 194 85% 40%;
+  --radius: 0.75rem;
 }
 
+/* Dark mode: deep midnight navy canvas, layered slate cards, luminous cyan
+ * primary, and accessible coral-red destructive contrast. */
 .dark {
-  --background: 240 10% 3.9%;
-  --foreground: 0 0% 98%;
-  --card: 240 10% 3.9%;
-  --card-foreground: 0 0% 98%;
-  --popover: 240 10% 3.9%;
-  --popover-foreground: 0 0% 98%;
-  --primary: 0 0% 98%;
-  --primary-foreground: 240 5.9% 10%;
-  --secondary: 240 3.7% 15.9%;
-  --secondary-foreground: 0 0% 98%;
-  --muted: 240 3.7% 15.9%;
-  --muted-foreground: 240 5% 64.9%;
-  --accent: 240 3.7% 15.9%;
-  --accent-foreground: 0 0% 98%;
-  --destructive: 0 62.8% 30.6%;
-  --destructive-foreground: 0 0% 98%;
-  --border: 240 3.7% 15.9%;
-  --input: 240 3.7% 15.9%;
-  --ring: 240 4.9% 83.9%;
+  --background: 222 42% 7%;
+  --foreground: 210 40% 96%;
+  --sidebar: 223 40% 9%;
+  --card: 222 33% 11%;
+  --card-foreground: 210 40% 96%;
+  --popover: 222 32% 13%;
+  --popover-foreground: 210 40% 96%;
+  --primary: 190 88% 50%;
+  --primary-foreground: 222 47% 8%;
+  --secondary: 220 26% 16%;
+  --secondary-foreground: 210 40% 95%;
+  --muted: 221 26% 15%;
+  --muted-foreground: 215 20% 65%;
+  --accent: 220 26% 18%;
+  --accent-foreground: 210 40% 97%;
+  --destructive: 0 78% 62%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 220 24% 18%;
+  --input: 220 24% 21%;
+  --ring: 190 88% 50%;
 }
 
 /* Keyframes for the animation tokens declared in @theme. */
@@ -145,9 +152,25 @@
   from { opacity: 1; }
   to { opacity: 0; }
 }
+@keyframes scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
 @keyframes slide-in-from-bottom {
-  from { transform: translateY(100%); }
-  to { transform: translateY(0); }
+  from {
+    opacity: 0.6;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 @keyframes slide-out-to-bottom {
   from { transform: translateY(0); }
@@ -162,8 +185,14 @@
   to { transform: translateX(0); }
 }
 @keyframes slide-in-from-top {
-  from { transform: translateY(-100%); }
-  to { transform: translateY(0); }
+  from {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 /* Respect the user's reduced-motion preference: collapse all animations and
@@ -210,6 +239,8 @@
     color: hsl(var(--foreground));
     font-family: var(--font-sans);
     text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     -webkit-tap-highlight-color: transparent;
   }
 
@@ -218,6 +249,11 @@
   [role="menuitem"],
   a {
     touch-action: manipulation;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
   }
 }
 
@@ -269,17 +305,68 @@
   }
 }
 
+/* On phone viewports, form modals slide up as tall bottom sheets with rounded
+ * top corners, while compact dialogs (confirmations, quick actions) stay sized
+ * to their content as ergonomic bottom sheets instead of empty full screens. */
 @media (max-width: 639px) {
   .overlay-viewport {
-    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
-      env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    padding: max(0.75rem, env(safe-area-inset-top, 0px)) 0 0 0;
   }
   .modal-panel {
     width: 100%;
-    height: 100%;
-    max-height: none;
-    border-radius: 0;
+    max-width: 100%;
+    max-height: calc(100dvh - max(0.75rem, env(safe-area-inset-top, 0px)));
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+    border-top-left-radius: 1.25rem;
+    border-top-right-radius: 1.25rem;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
+  .modal-panel-compact {
+    max-height: 85dvh;
+  }
+}
+
+/* -----------------------------------------------------------------------------
+ * Custom styled range sliders.
+ * -------------------------------------------------------------------------- */
+.range-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 0.45rem;
+  border-radius: 9999px;
+  background: hsl(var(--muted));
+  outline: none;
+}
+.range-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  border-radius: 9999px;
+  background: hsl(var(--primary));
+  border: 2px solid hsl(var(--card));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.range-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+.range-slider::-moz-range-thumb {
+  width: 1.15rem;
+  height: 1.15rem;
+  border-radius: 9999px;
+  background: hsl(var(--primary));
+  border: 2px solid hsl(var(--card));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+}
+.range-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px hsl(var(--ring) / 0.35);
 }
 
 /* -----------------------------------------------------------------------------
@@ -291,64 +378,125 @@
 }
 .scroll-area::-webkit-scrollbar {
   width: 6px;
+  height: 6px;
 }
 .scroll-area::-webkit-scrollbar-track {
   background: transparent;
 }
 .scroll-area::-webkit-scrollbar-thumb {
   background-color: hsl(var(--border));
-  border-radius: 3px;
+  border-radius: 9999px;
 }
 .scroll-area::-webkit-scrollbar-thumb:hover {
-  background-color: hsl(var(--muted-foreground));
+  background-color: hsl(var(--muted-foreground) / 0.6);
 }
 
 /* -----------------------------------------------------------------------------
- * Minimal prose styles for markdown-rendered assistant messages.
+ * Rich prose styles for markdown-rendered assistant messages.
  * (Replaces @tailwindcss/typography to avoid an npm dependency.)
  * -------------------------------------------------------------------------- */
 .prose {
-  line-height: 1.65;
+  line-height: 1.68;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
-.prose p { margin: 0.5em 0; }
+.prose p { margin: 0.55em 0; }
 .prose p:first-child { margin-top: 0; }
 .prose p:last-child { margin-bottom: 0; }
+.prose strong { font-weight: 650; }
+.prose em {
+  font-style: italic;
+  color: hsl(var(--foreground) / 0.86);
+}
+.prose del {
+  opacity: 0.7;
+  text-decoration: line-through;
+}
 .prose h1, .prose h2, .prose h3, .prose h4 {
-  font-weight: 600;
-  margin: 0.8em 0 0.4em;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  margin: 0.9em 0 0.45em;
   line-height: 1.3;
 }
-.prose h1 { font-size: 1.4em; }
-.prose h2 { font-size: 1.25em; }
-.prose h3 { font-size: 1.1em; }
-.prose ul, .prose ol { margin: 0.5em 0; padding-left: 1.4em; }
+.prose h1:first-child, .prose h2:first-child, .prose h3:first-child { margin-top: 0; }
+.prose h1 { font-size: 1.35em; }
+.prose h2 { font-size: 1.2em; }
+.prose h3 { font-size: 1.08em; }
+.prose ul, .prose ol { margin: 0.55em 0; padding-left: 1.45em; }
 .prose ul { list-style: disc; }
 .prose ol { list-style: decimal; }
-.prose li { margin: 0.2em 0; }
-.prose a { color: hsl(var(--primary)); text-decoration: underline; }
+.prose li { margin: 0.25em 0; }
+.prose li::marker { color: hsl(var(--muted-foreground)); }
+.prose a {
+  color: hsl(var(--primary));
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: hsl(var(--primary) / 0.45);
+  transition: text-decoration-color 0.15s ease;
+}
+.prose a:hover {
+  text-decoration-color: hsl(var(--primary));
+}
+.prose hr {
+  border: 0;
+  border-top: 1px solid hsl(var(--border));
+  margin: 1em 0;
+}
 .prose blockquote {
-  border-left: 3px solid hsl(var(--border));
-  padding-left: 0.9em;
-  margin: 0.6em 0;
+  border-left: 3px solid hsl(var(--primary) / 0.55);
+  background-color: hsl(var(--muted) / 0.45);
+  border-radius: 0 0.5rem 0.5rem 0;
+  padding: 0.45em 0.9em;
+  margin: 0.7em 0;
   color: hsl(var(--muted-foreground));
 }
 .prose code {
   background-color: hsl(var(--muted));
-  border-radius: 0.25rem;
-  padding: 0.1em 0.35em;
-  font-size: 0.875em;
+  border: 1px solid hsl(var(--border) / 0.6);
+  border-radius: 0.35rem;
+  padding: 0.1em 0.38em;
+  font-size: 0.86em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 .prose pre {
-  background-color: #18181b;
-  color: #f4f4f5;
-  border-radius: 0.5rem;
-  padding: 1rem;
+  background-color: #0d1321;
+  color: #e2e8f0;
+  border: 1px solid hsl(var(--border));
+  border-radius: 0.75rem;
+  padding: 0.9rem 1rem;
   overflow-x: auto;
-  margin: 0.6em 0;
+  margin: 0.75em 0;
+  font-size: 0.85em;
+  line-height: 1.55;
 }
 .prose pre code {
   background-color: transparent;
+  border: 0;
   padding: 0;
   color: inherit;
+  font-size: inherit;
+}
+.prose table {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 0.75em 0;
+  font-size: 0.88em;
+  border-radius: 0.5rem;
+}
+.prose th,
+.prose td {
+  border: 1px solid hsl(var(--border));
+  padding: 0.45em 0.75em;
+  text-align: left;
+  vertical-align: top;
+}
+.prose thead th {
+  background-color: hsl(var(--muted) / 0.7);
+  font-weight: 600;
+}
+.prose tbody tr:nth-child(even) {
+  background-color: hsl(var(--muted) / 0.25);
 }

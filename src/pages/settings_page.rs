@@ -1,5 +1,5 @@
 use crate::components::ui::classes::{BTN_OUTLINE, BTN_PRIMARY, INPUT};
-use crate::components::ui::confirm::confirm;
+use crate::components::ui::confirm::use_confirm;
 use crate::components::ui::field::Field;
 use crate::components::ui::modal::Modal;
 use crate::components::ui::select::{Select, SelectOption};
@@ -21,11 +21,10 @@ use uuid::Uuid;
 #[component]
 pub fn SettingsPage() -> impl IntoView {
     let toast = use_toast();
+    let confirm = use_confirm();
 
     let active_tab = RwSignal::new("providers".to_string());
 
-    // -- Data loading -------------------------------------------------------
-    // Bumping this signal forces the providers list to refetch.
     let providers_version = RwSignal::new(0u32);
     let providers_resource = Resource::new(
         move || providers_version.get(),
@@ -34,7 +33,6 @@ pub fn SettingsPage() -> impl IntoView {
 
     let settings_resource = Resource::new(|| (), |_| async move { get_settings().await });
 
-    // Persisted theme (localStorage) drives the appearance picker.
     let theme_value = RwSignal::new(theme::DEFAULT_THEME.to_string());
     Effect::new(move |_| {
         theme_value.set(theme::get_theme());
@@ -48,8 +46,6 @@ pub fn SettingsPage() -> impl IntoView {
     let prov_form_type = RwSignal::new("ollama".to_string());
     let prov_form_url = RwSignal::new(String::new());
     let prov_form_key = RwSignal::new(String::new());
-    // Existing keys are kept by default. Replacing requires a non-empty value;
-    // clearing is explicit and maps to Some(None) in UpdateProvider.
     let prov_key_action = RwSignal::new("keep".to_string());
     let prov_form_default = RwSignal::new(false);
     let prov_name_error = RwSignal::new(Option::<String>::None);
@@ -57,7 +53,6 @@ pub fn SettingsPage() -> impl IntoView {
     let prov_key_error = RwSignal::new(Option::<String>::None);
     let prov_save_error = RwSignal::new(Option::<String>::None);
     let saving = RwSignal::new(false);
-    // Snapshot of the form as opened, for the unsaved-changes guard.
     let prov_snapshot = StoredValue::new((
         String::new(),
         String::new(),
@@ -127,7 +122,7 @@ pub fn SettingsPage() -> impl IntoView {
         provider_dialog_open.set(true);
     });
 
-    // Close the dialog, prompting first if there are unsaved changes.
+    let confirm_prov_close = confirm.clone();
     let close_provider_dialog = Callback::new(move |_: ()| {
         let current = (
             prov_form_name.get_untracked(),
@@ -137,15 +132,20 @@ pub fn SettingsPage() -> impl IntoView {
             prov_key_action.get_untracked(),
             prov_form_default.get_untracked(),
         );
-        if current == prov_snapshot.get_value()
-            || confirm("Discard unsaved changes to this provider?")
-        {
+        if current == prov_snapshot.get_value() {
             provider_dialog_open.set(false);
             editing_provider.set(None);
+        } else {
+            confirm_prov_close.discard(
+                "You have unsaved changes to this provider. Discard them?",
+                move || {
+                    provider_dialog_open.set(false);
+                    editing_provider.set(None);
+                },
+            );
         }
     });
 
-    // -- Save (create or update) -------------------------------------------
     let toast_save = toast.clone();
     let save_provider = Callback::new(move |_| {
         let mut invalid = false;
@@ -193,7 +193,7 @@ pub fn SettingsPage() -> impl IntoView {
                 let api_key = match (provider_type.clone(), key_action.as_str()) {
                     (ProviderType::Ollama, _) | (_, "clear") => Some(None),
                     (_, "replace") => Some(key),
-                    _ => None, // keep the encrypted key exactly as stored
+                    _ => None,
                 };
                 update_provider(UpdateProvider {
                     id: existing.id,
@@ -234,23 +234,29 @@ pub fn SettingsPage() -> impl IntoView {
         });
     });
 
-    // -- Delete -------------------------------------------------------------
     let toast_delete = toast.clone();
-    let do_delete = Callback::new(move |id: Uuid| {
+    let confirm_delete_prov = confirm.clone();
+    let request_delete_provider = Callback::new(move |(id, name): (Uuid, String)| {
         let toast_inner = toast_delete.clone();
-        leptos::task::spawn_local(async move {
-            match delete_provider(id).await {
-                Ok(()) => {
-                    toast_inner.success("Provider removed");
-                    providers_version.update(|v| *v += 1);
-                }
-                Err(e) => toast_inner.error(format!("Delete failed: {e}")),
-            }
-        });
+        confirm_delete_prov.destructive(
+            "Remove provider?",
+            format!("This removes \"{name}\" and its saved credentials from NanoRP."),
+            "Remove",
+            move || {
+                let toast_inner = toast_inner.clone();
+                leptos::task::spawn_local(async move {
+                    match delete_provider(id).await {
+                        Ok(()) => {
+                            toast_inner.success("Provider removed");
+                            providers_version.update(|v| *v += 1);
+                        }
+                        Err(e) => toast_inner.error(format!("Delete failed: {e}")),
+                    }
+                });
+            },
+        );
     });
 
-    // -- Test connection ----------------------------------------------------
-    // Tracks per-provider connection status for badges.
     let statuses = RwSignal::new(std::collections::HashMap::<Uuid, ConnectionStatus>::new());
     let toast_test = toast.clone();
     let test_connection = Callback::new(move |id: Uuid| {
@@ -287,18 +293,26 @@ pub fn SettingsPage() -> impl IntoView {
         });
     });
 
-    // -- General settings save ---------------------------------------------
+    // -- General & Chat settings state -------------------------------------
     let settings_draft = RwSignal::new(AppSettings::default());
+    let settings_saved_sig = RwSignal::new(AppSettings::default());
     let max_tokens_input = RwSignal::new(String::new());
     let max_tokens_error = RwSignal::new(Option::<String>::None);
     let settings_save_status = RwSignal::new(Option::<String>::None);
     let settings_save_error = RwSignal::new(Option::<String>::None);
-    // Last-loaded (or last-saved) settings, used to detect unsaved edits.
-    let settings_saved = StoredValue::new(AppSettings::default());
-    // Keep the draft in sync once settings load.
+
+    let reset_draft_to_saved = move || {
+        let saved = settings_saved_sig.get_untracked();
+        max_tokens_input.set(saved.max_tokens.map(|v| v.to_string()).unwrap_or_default());
+        max_tokens_error.set(None);
+        settings_save_status.set(None);
+        settings_save_error.set(None);
+        settings_draft.set(saved);
+    };
+
     Effect::new(move |_| {
         if let Some(Ok(s)) = settings_resource.get() {
-            settings_saved.set_value(s.clone());
+            settings_saved_sig.set(s.clone());
             max_tokens_input.set(s.max_tokens.map(|v| v.to_string()).unwrap_or_default());
             max_tokens_error.set(
                 (s.max_tokens == Some(0))
@@ -306,6 +320,10 @@ pub fn SettingsPage() -> impl IntoView {
             );
             settings_draft.set(s);
         }
+    });
+
+    let settings_dirty = Signal::derive(move || {
+        settings_draft.get() != settings_saved_sig.get() || max_tokens_error.get().is_some()
     });
 
     let toast_settings = toast.clone();
@@ -326,7 +344,7 @@ pub fn SettingsPage() -> impl IntoView {
             general_saving.set(false);
             match res {
                 Ok(()) => {
-                    settings_saved.set_value(draft);
+                    settings_saved_sig.set(draft);
                     settings_save_status.set(Some("Settings saved.".to_string()));
                     settings_save_error.set(None);
                     toast_inner.success("Settings saved");
@@ -341,18 +359,26 @@ pub fn SettingsPage() -> impl IntoView {
         });
     });
 
-    // Switch tabs, warning if the General/Chat draft has unsaved edits.
+    let confirm_tab = confirm.clone();
     let switch_tab = Callback::new(move |id: &'static str| {
-        let leaving_editable = matches!(active_tab.get_untracked().as_str(), "general" | "chat");
-        let dirty =
-            leaving_editable && settings_draft.get_untracked() != settings_saved.get_value();
-        if dirty {
-            if !confirm("You have unsaved settings changes. Discard them?") {
-                return;
-            }
-            settings_draft.set(settings_saved.get_value());
+        if active_tab.get_untracked() == id {
+            return;
         }
-        active_tab.set(id.to_string());
+        let leaving_editable = matches!(active_tab.get_untracked().as_str(), "general" | "chat");
+        let dirty = leaving_editable && settings_dirty.get_untracked();
+        if dirty {
+            confirm_tab.discard(
+                "You have unsaved settings changes. Switching tabs will discard them.",
+                move || {
+                    reset_draft_to_saved();
+                    active_tab.set(id.to_string());
+                },
+            );
+        } else {
+            settings_save_status.set(None);
+            settings_save_error.set(None);
+            active_tab.set(id.to_string());
+        }
     });
 
     let set_theme = Callback::new(move |t: String| {
@@ -361,17 +387,17 @@ pub fn SettingsPage() -> impl IntoView {
     });
 
     view! {
-        <div class="flex flex-col h-full overflow-y-auto scroll-area">
-            <div class="mx-auto w-full max-w-4xl px-4 py-8 sm:px-6 lg:px-8">
-                <div class="mb-8">
-                    <h1 class="text-3xl font-bold tracking-tight">"Settings"</h1>
+        <div class="flex h-full flex-col overflow-y-auto scroll-area">
+            <div class="mx-auto w-full max-w-4xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+                <div class="mb-6 sm:mb-8">
+                    <h1 class="text-2xl font-bold tracking-tight sm:text-3xl">"Settings"</h1>
                     <p class="mt-1 text-sm text-muted-foreground">
                         "Manage providers, defaults, and how NanoRP looks."
                     </p>
                 </div>
 
-                <div class="flex flex-col gap-8 lg:flex-row">
-                    <nav aria-label="Settings sections" role="tablist" class="grid grid-cols-2 gap-1 sm:grid-cols-4 lg:flex lg:w-52 lg:shrink-0 lg:flex-col">
+                <div class="flex flex-col gap-6 lg:flex-row lg:gap-8">
+                    <nav aria-label="Settings sections" role="tablist" class="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:flex lg:w-52 lg:shrink-0 lg:flex-col">
                         <SettingsNavItem
                             id="providers" active=active_tab on_select=switch_tab label="Providers"
                             icon=view! {
@@ -418,16 +444,16 @@ pub fn SettingsPage() -> impl IntoView {
                                                                 provider=p
                                                                 statuses=statuses
                                                                 on_edit=open_edit_provider
-                                                                on_delete=do_delete
+                                                                on_delete=request_delete_provider
                                                                 on_test=test_connection
                                                             />
                                                         }).collect::<Vec<_>>()}
                                                     </div>
                                                 }.into_any(),
                                                 Err(e) => view! {
-                                                    <div role="alert" class="space-y-3 rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+                                                    <div role="alert" class="space-y-3 rounded-2xl border border-destructive/30 bg-destructive/8 p-4 text-sm text-destructive">
                                                         <p class="break-words">"Failed to load providers: " {e.to_string()}</p>
-                                                        <button class=BTN_OUTLINE on:click=move |_| providers_version.update(|v| *v += 1)>"Retry"</button>
+                                                        <button type="button" class=BTN_OUTLINE on:click=move |_| providers_version.update(|v| *v += 1)>"Retry"</button>
                                                     </div>
                                                 }.into_any(),
                                             }
@@ -435,10 +461,11 @@ pub fn SettingsPage() -> impl IntoView {
                                     </Transition>
 
                                     <button
-                                        class="mt-1 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-background px-4 py-3 text-sm font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:bg-accent/50 hover:text-foreground"
+                                        type="button"
+                                        class="mt-1 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-border bg-card/50 px-4 py-3 text-sm font-medium text-muted-foreground transition-all hover:border-primary/50 hover:bg-primary/6 hover:text-primary"
                                         on:click=move |_| open_add_provider.run(())
                                     >
-                                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5v14"/></svg>
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
                                         "Add provider"
                                     </button>
                                 </div>
@@ -454,14 +481,14 @@ pub fn SettingsPage() -> impl IntoView {
                             >
                                 <Transition fallback=|| view! {
                                     <div class="space-y-6">
-                                        <div class="h-16 animate-pulse rounded-lg bg-muted"></div>
-                                        <div class="h-40 animate-pulse rounded-lg bg-muted"></div>
+                                        <div class="h-16 animate-pulse rounded-2xl bg-muted"></div>
+                                        <div class="h-40 animate-pulse rounded-2xl bg-muted"></div>
                                     </div>
                                 }>
                                     {move || Suspend::new(async move {
                                         let _ = settings_resource.await;
                                         view! {
-                                            <div class="space-y-6">
+                                            <div class="space-y-6 rounded-2xl border border-border/80 bg-card p-5 shadow-xs sm:p-6">
                                                 <Field
                                                     label="Your name"
                                                     for_id="set-user-name"
@@ -475,6 +502,8 @@ pub fn SettingsPage() -> impl IntoView {
                                                         on:input=move |ev| {
                                                             let input = ev.target().unwrap().unchecked_into::<leptos::web_sys::HtmlInputElement>();
                                                             settings_draft.update(|s| s.user_name = input.value());
+                                                            settings_save_status.set(None);
+                                                            settings_save_error.set(None);
                                                         }
                                                     />
                                                 </Field>
@@ -491,27 +520,21 @@ pub fn SettingsPage() -> impl IntoView {
                                                         on:input=move |ev| {
                                                             let input = ev.target().unwrap().unchecked_into::<leptos::web_sys::HtmlTextAreaElement>();
                                                             settings_draft.update(|s| s.default_system_prompt = input.value());
+                                                            settings_save_status.set(None);
+                                                            settings_save_error.set(None);
                                                         }
                                                     />
                                                 </Field>
 
-                                                <div class="space-y-2" aria-live="polite">
-                                                    {move || settings_save_status.get().map(|message| view! {
-                                                        <p class="text-sm text-green-600 dark:text-green-400">{message}</p>
-                                                    })}
-                                                    {move || settings_save_error.get().map(|message| view! {
-                                                        <p role="alert" class="break-words text-sm text-destructive">{message}</p>
-                                                    })}
-                                                    <div class="flex justify-stretch sm:justify-end">
-                                                    <button
-                                                        class=format!("{} w-full sm:w-auto", BTN_PRIMARY)
-                                                        disabled=move || general_saving.get() || (active_tab.get() == "chat" && max_tokens_error.get().is_some())
-                                                        on:click=move |_| save_general.run(())
-                                                    >
-                                                        {move || if general_saving.get() { "Saving..." } else { "Save changes" }}
-                                                    </button>
-                                                    </div>
-                                                </div>
+                                                <SettingsSaveBar
+                                                    dirty=settings_dirty
+                                                    saving=general_saving.into()
+                                                    blocked=Signal::derive(|| false)
+                                                    status=settings_save_status.into()
+                                                    error=settings_save_error.into()
+                                                    on_reset=Callback::new(move |_| reset_draft_to_saved())
+                                                    on_save=save_general
+                                                />
                                             </div>
                                         }
                                     })}
@@ -523,53 +546,52 @@ pub fn SettingsPage() -> impl IntoView {
                         <Show when=move || active_tab.get() == "chat">
                             <SettingsSection
                                 id="settings-panel-chat"
-                                title="Chat"
+                                title="Chat & Sampling"
                                 description="Control how responses are generated and displayed."
                             >
                                 <Transition fallback=|| view! {
                                     <div class="space-y-6">
-                                        <div class="h-16 animate-pulse rounded-lg bg-muted"></div>
-                                        <div class="h-24 animate-pulse rounded-lg bg-muted"></div>
+                                        <div class="h-16 animate-pulse rounded-2xl bg-muted"></div>
+                                        <div class="h-24 animate-pulse rounded-2xl bg-muted"></div>
                                     </div>
                                 }>
                                     {move || Suspend::new(async move {
                                         let _ = settings_resource.await;
                                         view! {
-                                            <div class="space-y-6">
-                                                // Render thinking toggle
-                                                <label class="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border p-4 hover:bg-accent/40">
-                                                    <span class="text-sm">
-                                                        <span class="font-medium">"Show reasoning"</span>
-                                                        <span class="block text-xs text-muted-foreground">
-                                                            "Display the model's \"thinking\" in a collapsible block (for reasoning models)."
-                                                        </span>
-                                                    </span>
-                                                    <input
-                                                        type="checkbox"
-                                                        class="h-5 w-5 shrink-0 rounded border-border accent-primary"
-                                                        prop:checked=move || settings_draft.get().render_thinking
-                                                        on:change=move |ev| {
-                                                            let input = ev.target().unwrap().unchecked_into::<leptos::web_sys::HtmlInputElement>();
-                                                            let checked = input.checked();
-                                                            settings_draft.update(|s| s.render_thinking = checked);
-                                                        }
-                                                    />
-                                                </label>
+                                            <div class="space-y-6 rounded-2xl border border-border/80 bg-card p-5 shadow-xs sm:p-6">
+                                                <ToggleRow
+                                                    title="Show reasoning"
+                                                    description="Display the model's thinking process in a collapsible panel for reasoning models."
+                                                    checked=Signal::derive(move || settings_draft.get().render_thinking)
+                                                    on_toggle=Callback::new(move |checked: bool| {
+                                                        settings_draft.update(|s| s.render_thinking = checked);
+                                                        settings_save_status.set(None);
+                                                        settings_save_error.set(None);
+                                                    })
+                                                />
 
                                                 <SliderField
                                                     label="Temperature"
-                                                    hint="Higher values make output more random, lower more focused."
+                                                    hint="Higher values make output more creative; lower values make it more focused."
                                                     min=0.0 max=2.0 step=0.05
                                                     value=Signal::derive(move || settings_draft.get().temperature)
-                                                    on_input=Callback::new(move |v: f32| settings_draft.update(|s| s.temperature = v))
+                                                    on_input=Callback::new(move |v: f32| {
+                                                        settings_draft.update(|s| s.temperature = v);
+                                                        settings_save_status.set(None);
+                                                        settings_save_error.set(None);
+                                                    })
                                                 />
 
                                                 <SliderField
                                                     label="Top-p (nucleus sampling)"
-                                                    hint="Limits sampling to the most likely tokens. 1.0 disables it."
+                                                    hint="Limits sampling to the most likely tokens. Set to 1.0 to disable."
                                                     min=0.0 max=1.0 step=0.01
                                                     value=Signal::derive(move || settings_draft.get().top_p)
-                                                    on_input=Callback::new(move |v: f32| settings_draft.update(|s| s.top_p = v))
+                                                    on_input=Callback::new(move |v: f32| {
+                                                        settings_draft.update(|s| s.top_p = v);
+                                                        settings_save_status.set(None);
+                                                        settings_save_error.set(None);
+                                                    })
                                                 />
 
                                                 <Field
@@ -603,9 +625,6 @@ pub fn SettingsPage() -> impl IntoView {
                                                                         settings_draft.update(|s| s.max_tokens = Some(value));
                                                                     }
                                                                     _ => {
-                                                                        // Keep the invalid text visible and preserve the
-                                                                        // previous valid draft instead of silently using
-                                                                        // the provider default.
                                                                         max_tokens_error.set(Some(
                                                                             "Enter a whole number greater than zero and no larger than 4,294,967,295, or leave it blank.".to_string()
                                                                         ));
@@ -616,23 +635,15 @@ pub fn SettingsPage() -> impl IntoView {
                                                     />
                                                 </Field>
 
-                                                <div class="space-y-2" aria-live="polite">
-                                                    {move || settings_save_status.get().map(|message| view! {
-                                                        <p class="text-sm text-green-600 dark:text-green-400">{message}</p>
-                                                    })}
-                                                    {move || settings_save_error.get().map(|message| view! {
-                                                        <p role="alert" class="break-words text-sm text-destructive">{message}</p>
-                                                    })}
-                                                    <div class="flex justify-stretch sm:justify-end">
-                                                    <button
-                                                        class=format!("{} w-full sm:w-auto", BTN_PRIMARY)
-                                                        disabled=move || general_saving.get() || (active_tab.get() == "chat" && max_tokens_error.get().is_some())
-                                                        on:click=move |_| save_general.run(())
-                                                    >
-                                                        {move || if general_saving.get() { "Saving..." } else { "Save changes" }}
-                                                    </button>
-                                                    </div>
-                                                </div>
+                                                <SettingsSaveBar
+                                                    dirty=settings_dirty
+                                                    saving=general_saving.into()
+                                                    blocked=Signal::derive(move || max_tokens_error.get().is_some())
+                                                    status=settings_save_status.into()
+                                                    error=settings_save_error.into()
+                                                    on_reset=Callback::new(move |_| reset_draft_to_saved())
+                                                    on_save=save_general
+                                                />
                                             </div>
                                         }
                                     })}
@@ -647,8 +658,8 @@ pub fn SettingsPage() -> impl IntoView {
                                 title="Appearance"
                                 description="Customize the look and feel. Your choice is saved on this device."
                             >
-                                <div>
-                                    <p class="mb-3 text-sm font-medium">"Theme"</p>
+                                <div class="rounded-2xl border border-border/80 bg-card p-5 shadow-xs sm:p-6">
+                                    <p class="mb-3.5 text-sm font-semibold">"Theme"</p>
                                     <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
                                         <ThemeOption value="light" label="Light" current=theme_value on_select=set_theme />
                                         <ThemeOption value="dark" label="Dark" current=theme_value on_select=set_theme />
@@ -665,13 +676,25 @@ pub fn SettingsPage() -> impl IntoView {
             <Modal
                 open=provider_dialog_open
                 label=provider_dialog_title
-                class="max-w-lg p-4 sm:p-6"
+                class="max-w-lg p-5 sm:p-6"
                 on_close=close_provider_dialog
             >
-                <h2 class="text-lg font-semibold">{provider_dialog_title}</h2>
-                <p class="mt-1 text-sm text-muted-foreground">
-                    "Configure how NanoRP reaches your model server."
-                </p>
+                <div class="flex items-start justify-between gap-3">
+                    <div>
+                        <h2 class="text-lg font-bold tracking-tight">{provider_dialog_title}</h2>
+                        <p class="mt-0.5 text-xs text-muted-foreground">
+                            "Configure how NanoRP reaches your model server."
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        class="-mr-1.5 -mt-1.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                        aria-label="Close"
+                        on:click=move |_| close_provider_dialog.run(())
+                    >
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                    </button>
+                </div>
 
                 <div class="mt-5 space-y-4">
                     <Field
@@ -713,7 +736,11 @@ pub fn SettingsPage() -> impl IntoView {
                         <input
                             id="prov-url"
                             class=INPUT
-                            placeholder="http://localhost:11434"
+                            placeholder=move || if prov_form_type.get() == "ollama" {
+                                "http://localhost:11434"
+                            } else {
+                                "https://api.openai.com/v1"
+                            }
                             prop:value=move || prov_form_url.get()
                             on:input=move |ev| {
                                 let input = ev.target().unwrap().unchecked_into::<leptos::web_sys::HtmlInputElement>();
@@ -772,38 +799,31 @@ pub fn SettingsPage() -> impl IntoView {
                         </p>
                     </Show>
 
-                    <label class="flex cursor-pointer items-center gap-3 rounded-lg border border-border p-3 hover:bg-accent/50">
-                        <input
-                            type="checkbox"
-                            checked=move || prov_form_default.get()
-                            on:change=move |_| prov_form_default.update(|v| *v = !*v)
-                            class="h-4 w-4 rounded border-border accent-primary"
-                        />
-                        <span class="text-sm">
-                            <span class="font-medium">"Set as default provider"</span>
-                            <span class="block text-xs text-muted-foreground">
-                                "Used automatically for new chats."
-                            </span>
-                        </span>
-                    </label>
+                    <ToggleRow
+                        title="Set as default provider"
+                        description="Used automatically when starting new chats."
+                        checked=prov_form_default.into()
+                        on_toggle=Callback::new(move |val: bool| prov_form_default.set(val))
+                    />
                 </div>
 
                 {move || prov_save_error.get().map(|error| view! {
-                    <p role="alert" class="mt-5 break-words rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+                    <p role="alert" class="mt-4 break-words rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs font-medium text-destructive">
                         {error}
                     </p>
                 })}
 
                 <div class="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                    <button class=format!("{} w-full sm:w-auto", BTN_OUTLINE) on:click=move |_| close_provider_dialog.run(())>
+                    <button type="button" class=format!("{} w-full sm:w-auto", BTN_OUTLINE) on:click=move |_| close_provider_dialog.run(())>
                         "Cancel"
                     </button>
                     <button
+                        type="button"
                         class=format!("{} w-full sm:w-auto", BTN_PRIMARY)
                         disabled=move || saving.get()
                         on:click=move |_| save_provider.run(())
                     >
-                        {move || if saving.get() { "Saving..." } else { "Save provider" }}
+                        {move || if saving.get() { "Saving…" } else { "Save provider" }}
                     </button>
                 </div>
             </Modal>
@@ -816,6 +836,95 @@ pub fn SettingsPage() -> impl IntoView {
 // ---------------------------------------------------------------------------
 
 #[component]
+fn SettingsSaveBar(
+    dirty: Signal<bool>,
+    saving: Signal<bool>,
+    blocked: Signal<bool>,
+    status: Signal<Option<String>>,
+    error: Signal<Option<String>>,
+    on_reset: Callback<()>,
+    on_save: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <div class="space-y-3 border-t border-border/70 pt-4" aria-live="polite">
+            {move || status.get().map(|message| view! {
+                <p class="text-xs font-medium text-emerald-600 dark:text-emerald-400">{message}</p>
+            })}
+            {move || error.get().map(|message| view! {
+                <p role="alert" class="break-words text-xs font-medium text-destructive">{message}</p>
+            })}
+            <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                    <Show when=move || dirty.get()>
+                        <span class="inline-flex items-center gap-1.5 rounded-full bg-amber-500/12 px-2.5 py-1 text-xs font-medium text-amber-700 dark:text-amber-400">
+                            <span class="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                            "Unsaved changes"
+                        </span>
+                    </Show>
+                </div>
+                <div class="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+                    <Show when=move || dirty.get()>
+                        <button
+                            type="button"
+                            class=format!("{} w-full sm:w-auto", BTN_OUTLINE)
+                            disabled=move || saving.get()
+                            on:click=move |_| on_reset.run(())
+                        >
+                            "Reset"
+                        </button>
+                    </Show>
+                    <button
+                        type="button"
+                        class=format!("{} w-full sm:w-auto", BTN_PRIMARY)
+                        disabled=move || saving.get() || blocked.get() || !dirty.get()
+                        on:click=move |_| on_save.run(())
+                    >
+                        {move || if saving.get() { "Saving…" } else { "Save changes" }}
+                    </button>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+fn ToggleRow(
+    title: &'static str,
+    description: &'static str,
+    checked: Signal<bool>,
+    on_toggle: Callback<bool>,
+) -> impl IntoView {
+    view! {
+        <button
+            type="button"
+            role="switch"
+            aria-checked=move || checked.get().to_string()
+            class="flex w-full items-center justify-between gap-4 rounded-xl border border-border/80 bg-background/60 p-3.5 text-left transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            on:click=move |_| on_toggle.run(!checked.get_untracked())
+        >
+            <span class="min-w-0">
+                <span class="block text-sm font-medium text-foreground">{title}</span>
+                <span class="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{description}</span>
+            </span>
+            <span
+                class=move || format!(
+                    "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors {}",
+                    if checked.get() { "bg-primary" } else { "bg-muted-foreground/30" }
+                )
+                aria-hidden="true"
+            >
+                <span
+                    class=move || format!(
+                        "inline-block h-4.5 w-4.5 rounded-full bg-white shadow-sm transition-transform {}",
+                        if checked.get() { "translate-x-5.5" } else { "translate-x-1" }
+                    )
+                />
+            </span>
+        </button>
+    }
+}
+
+#[component]
 fn SettingsNavItem(
     id: &'static str,
     active: RwSignal<String>,
@@ -826,13 +935,14 @@ fn SettingsNavItem(
     let is_active = Signal::derive(move || active.get() == id);
     view! {
         <button
+            type="button"
             class=move || {
-                let base = "flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium \
-                            transition-colors whitespace-nowrap w-full text-left";
+                let base = "flex min-h-10 items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-medium \
+                            transition-colors whitespace-nowrap w-full lg:justify-start lg:text-left";
                 if is_active.get() {
-                    format!("{} bg-accent text-accent-foreground", base)
+                    format!("{} bg-primary/12 text-primary", base)
                 } else {
-                    format!("{} text-muted-foreground hover:bg-accent/50 hover:text-foreground", base)
+                    format!("{} text-muted-foreground hover:bg-accent/70 hover:text-foreground", base)
                 }
             }
             role="tab"
@@ -857,8 +967,8 @@ fn SettingsSection(
 ) -> impl IntoView {
     view! {
         <div id=id role="tabpanel" aria-labelledby=id.replace("panel", "tab") class="animate-fade-in">
-            <div class="mb-5">
-                <h2 class="text-lg font-semibold">{title}</h2>
+            <div class="mb-4">
+                <h2 class="text-lg font-semibold tracking-tight">{title}</h2>
                 <p class="mt-0.5 text-sm text-muted-foreground">{description}</p>
             </div>
             {children()}
@@ -877,15 +987,15 @@ fn SliderField(
     on_input: Callback<f32>,
 ) -> impl IntoView {
     view! {
-        <div class="space-y-1.5">
-            <div class="flex items-center justify-between">
+        <div class="space-y-2">
+            <div class="flex items-center justify-between gap-2">
                 <label class="text-sm font-medium">{label}</label>
-                <span class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                <span class="rounded-lg bg-primary/10 px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-primary">
                     {move || format!("{:.2}", value.get())}
                 </span>
             </div>
             {(!hint.is_empty()).then(|| view! {
-                <p class="text-xs text-muted-foreground">{hint}</p>
+                <p class="text-xs leading-relaxed text-muted-foreground">{hint}</p>
             })}
             <input
                 type="range"
@@ -894,7 +1004,7 @@ fn SliderField(
                 step=step.to_string()
                 aria-label=label
                 prop:value=move || value.get().to_string()
-                class="h-2 w-full cursor-pointer appearance-none rounded-full bg-muted accent-primary"
+                class="range-slider w-full cursor-pointer"
                 on:input=move |ev| {
                     let input = ev.target().unwrap().unchecked_into::<leptos::web_sys::HtmlInputElement>();
                     if let Ok(v) = input.value().parse::<f32>() {
@@ -917,30 +1027,36 @@ fn ThemeOption(
 
     let preview = match value {
         "light" => view! {
-            <div class="flex h-full w-full flex-col gap-1 rounded-md bg-white p-2">
-                <div class="h-1.5 w-8 rounded-full bg-zinc-800"></div>
-                <div class="h-1.5 w-12 rounded-full bg-zinc-300"></div>
-                <div class="mt-auto h-3 w-full rounded bg-zinc-100"></div>
+            <div class="flex h-full w-full flex-col gap-1.5 rounded-lg bg-[#f8fafc] p-2.5">
+                <div class="flex items-center gap-1.5">
+                    <div class="h-2 w-2 rounded-full bg-[#0e8db8]"></div>
+                    <div class="h-1.5 w-10 rounded-full bg-slate-800"></div>
+                </div>
+                <div class="h-1.5 w-14 rounded-full bg-slate-300"></div>
+                <div class="mt-auto h-4 w-full rounded-md border border-slate-200 bg-white"></div>
             </div>
         }
         .into_any(),
         "dark" => view! {
-            <div class="flex h-full w-full flex-col gap-1 rounded-md bg-zinc-900 p-2">
-                <div class="h-1.5 w-8 rounded-full bg-zinc-100"></div>
-                <div class="h-1.5 w-12 rounded-full bg-zinc-600"></div>
-                <div class="mt-auto h-3 w-full rounded bg-zinc-800"></div>
+            <div class="flex h-full w-full flex-col gap-1.5 rounded-lg bg-[#0b101b] p-2.5">
+                <div class="flex items-center gap-1.5">
+                    <div class="h-2 w-2 rounded-full bg-[#14c8e8]"></div>
+                    <div class="h-1.5 w-10 rounded-full bg-slate-100"></div>
+                </div>
+                <div class="h-1.5 w-14 rounded-full bg-slate-600"></div>
+                <div class="mt-auto h-4 w-full rounded-md border border-slate-800 bg-[#121929]"></div>
             </div>
         }
         .into_any(),
         _ => view! {
-            <div class="flex h-full w-full overflow-hidden rounded-md">
-                <div class="flex w-1/2 flex-col gap-1 bg-white p-2">
-                    <div class="h-1.5 w-6 rounded-full bg-zinc-800"></div>
-                    <div class="mt-auto h-3 w-full rounded bg-zinc-100"></div>
+            <div class="flex h-full w-full overflow-hidden rounded-lg">
+                <div class="flex w-1/2 flex-col gap-1.5 bg-[#f8fafc] p-2.5">
+                    <div class="h-1.5 w-6 rounded-full bg-slate-800"></div>
+                    <div class="mt-auto h-4 w-full rounded border border-slate-200 bg-white"></div>
                 </div>
-                <div class="flex w-1/2 flex-col gap-1 bg-zinc-900 p-2">
-                    <div class="h-1.5 w-6 rounded-full bg-zinc-100"></div>
-                    <div class="mt-auto h-3 w-full rounded bg-zinc-800"></div>
+                <div class="flex w-1/2 flex-col gap-1.5 bg-[#0b101b] p-2.5">
+                    <div class="h-1.5 w-6 rounded-full bg-slate-100"></div>
+                    <div class="mt-auto h-4 w-full rounded border border-slate-800 bg-[#121929]"></div>
                 </div>
             </div>
         }
@@ -951,9 +1067,9 @@ fn ThemeOption(
         <button
             type="button"
             class=move || {
-                let base = "group relative flex flex-col gap-3 rounded-xl border-2 p-3 text-left transition-all";
+                let base = "group relative flex flex-col gap-3 rounded-2xl border-2 p-3 text-left transition-all";
                 if is_active.get() {
-                    format!("{} border-primary ring-2 ring-primary/20", base)
+                    format!("{} border-primary bg-primary/5 ring-2 ring-primary/15", base)
                 } else {
                     format!("{} border-border hover:border-muted-foreground/40", base)
                 }
@@ -961,10 +1077,10 @@ fn ThemeOption(
             aria-pressed=move || is_active.get().to_string()
             on:click=move |_| on_select.run(value.to_string())
         >
-            <div class="h-20 w-full overflow-hidden rounded-md border border-border/60 shadow-sm">
+            <div class="h-20 w-full overflow-hidden rounded-lg border border-border/60 shadow-xs">
                 {preview}
             </div>
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between px-0.5">
                 <span class="text-sm font-medium">{label}</span>
                 <span
                     class=move || {
@@ -990,7 +1106,7 @@ fn ProviderCard(
     provider: ProviderDto,
     statuses: RwSignal<std::collections::HashMap<Uuid, ConnectionStatus>>,
     on_edit: Callback<ProviderDto>,
-    on_delete: Callback<Uuid>,
+    on_delete: Callback<(Uuid, String)>,
     on_test: Callback<Uuid>,
 ) -> impl IntoView {
     let p_id = provider.id;
@@ -999,50 +1115,43 @@ fn ProviderCard(
         ProviderType::OpenAiCompatible => "OpenAI Compatible",
     };
     let p_name = provider.name.clone();
+    let p_name_del = provider.name.clone();
     let p_url = provider.api_url.clone();
     let p_has_api_key = provider.has_api_key;
     let p_is_default = provider.is_default;
     let p_for_edit = provider.clone();
 
-    // Status dot color driven by the last test result.
     let dot = move || match statuses.get().get(&p_id) {
-        Some(ConnectionStatus::Connected) => "bg-green-500",
-        Some(ConnectionStatus::Failed(_)) => "bg-red-500",
-        Some(ConnectionStatus::Testing) => "bg-yellow-500",
+        Some(ConnectionStatus::Connected) => {
+            "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.55)]"
+        }
+        Some(ConnectionStatus::Failed(_)) => "bg-destructive",
+        Some(ConnectionStatus::Testing) => "bg-amber-400 animate-pulse",
         None => "bg-muted-foreground/40",
     };
     let testing = move || matches!(statuses.get().get(&p_id), Some(ConnectionStatus::Testing));
 
-    // Two-step inline delete confirmation, auto-reverting after a few seconds.
-    let confirming = RwSignal::new(false);
-    let arm_confirm = move || {
-        confirming.set(true);
-        leptos::leptos_dom::helpers::set_timeout(
-            move || confirming.set(false),
-            std::time::Duration::from_secs(4),
-        );
-    };
-
     view! {
-        <div class="rounded-xl border border-border bg-card text-card-foreground p-4 shadow-sm transition-shadow hover:shadow-md">
+        <div class="rounded-2xl border border-border/80 bg-card p-4 text-card-foreground shadow-xs transition-all hover:border-border hover:shadow-sm">
             <div class="flex items-start justify-between gap-3">
-                <div class="flex min-w-0 items-center gap-3">
-                    <span class=move || format!("relative flex h-2.5 w-2.5 shrink-0 rounded-full {}", dot()) />
+                <div class="flex min-w-0 items-start gap-3">
+                    <span class=move || format!("mt-1.5 flex h-2.5 w-2.5 shrink-0 rounded-full {}", dot()) />
                     <div class="min-w-0">
-                        <div class="flex items-center gap-2">
-                            <h3 class="truncate font-semibold">{p_name}</h3>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <h3 class="truncate text-sm font-semibold">{p_name}</h3>
                             {p_is_default.then(|| view! {
-                                <span class="inline-flex shrink-0 items-center rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">
+                                <span class="inline-flex shrink-0 items-center rounded-full bg-primary/12 px-2 py-0.5 text-[11px] font-semibold text-primary">
                                     "Default"
                                 </span>
                             })}
                         </div>
                         <p class="mt-0.5 break-all select-text text-xs text-muted-foreground">
-                            {prov_type_str} " · " <span class="touch-auto">{p_url}</span>
+                            {prov_type_str} " · " <span class="touch-auto font-mono text-[11px]">{p_url}</span>
                         </p>
                         {p_has_api_key.then(|| view! {
-                            <p class="mt-0.5 text-[11px] text-muted-foreground">
-                                "API key saved (kept private)"
+                            <p class="mt-1 inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                                "API key encrypted at rest"
                             </p>
                         })}
                     </div>
@@ -1050,63 +1159,42 @@ fn ProviderCard(
 
                 <div class="flex shrink-0 items-center gap-1">
                     <button
-                        class="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                        type="button"
+                        class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                         title="Edit"
                         aria-label="Edit provider"
                         on:click=move |_| on_edit.run(p_for_edit.clone())
                     >
-                        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4Z"/></svg>
+                        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4Z"/></svg>
                     </button>
-                    <Show
-                        when=move || confirming.get()
-                        fallback=move || view! {
-                            <button
-                                class="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
-                                title="Delete"
-                                aria-label="Delete provider"
-                                on:click=move |_| arm_confirm()
-                            >
-                                <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
-                            </button>
-                        }
+                    <button
+                        type="button"
+                        class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-destructive/12 hover:text-destructive"
+                        title="Remove provider"
+                        aria-label="Remove provider"
+                        on:click=move |_| on_delete.run((p_id, p_name_del.clone()))
                     >
-                        <button
-                            class="inline-flex h-8 items-center gap-1 rounded-md bg-destructive px-2 text-xs font-medium text-destructive-foreground shadow-sm hover:bg-destructive/90"
-                            aria-label="Confirm delete provider"
-                            on:click=move |_| {
-                                confirming.set(false);
-                                on_delete.run(p_id);
-                            }
-                        >
-                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
-                            "Confirm"
-                        </button>
-                        <button
-                            class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-background text-muted-foreground shadow-sm hover:bg-accent"
-                            aria-label="Cancel delete"
-                            on:click=move |_| confirming.set(false)
-                        >
-                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-                        </button>
-                    </Show>
+                        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+                    </button>
                 </div>
             </div>
 
-            <div class="mt-3 border-t border-border/60 pt-3">
+            <div class="mt-3 border-t border-border/60 pt-2.5">
                 <button
-                    class="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
+                    type="button"
+                    class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
                     disabled=testing
                     on:click=move |_| on_test.run(p_id)
                 >
-                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-                    {move || if testing() { "Testing..." } else { "Test connection" }}
+                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+                    {move || if testing() { "Testing…" } else { "Test connection" }}
                 </button>
                 {move || match statuses.get().get(&p_id) {
                     Some(ConnectionStatus::Connected) => Some(view! {
-                        <p role="status" class="mt-2 break-words text-xs text-green-600 dark:text-green-400">"Connection succeeded."</p>
+                        <p role="status" class="mt-1.5 break-words px-2.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">"Connection succeeded."</p>
                     }.into_any()),
                     Some(ConnectionStatus::Failed(reason)) => Some(view! {
-                        <p role="alert" class="mt-2 break-words text-xs text-destructive">{reason.clone()}</p>
+                        <p role="alert" class="mt-1.5 break-words px-2.5 text-xs font-medium text-destructive">{reason.clone()}</p>
                     }.into_any()),
                     _ => None,
                 }}
@@ -1118,13 +1206,13 @@ fn ProviderCard(
 #[component]
 fn ProvidersEmpty() -> impl IntoView {
     view! {
-        <div class="flex flex-col items-center justify-center rounded-xl border border-dashed border-border py-12 text-center">
-            <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01M6 18h.01"/></svg>
+        <div class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/50 py-12 text-center">
+            <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
+                <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01M6 18h.01"/></svg>
             </div>
-            <p class="text-sm font-medium">"No providers yet"</p>
+            <p class="text-sm font-semibold">"No providers yet"</p>
             <p class="mt-1 max-w-xs text-xs text-muted-foreground">
-                "Add a provider to start chatting with local or hosted models."
+                "Add Ollama or an OpenAI-compatible provider to start chatting with your characters."
             </p>
         </div>
     }
@@ -1135,7 +1223,7 @@ fn ProvidersSkeleton() -> impl IntoView {
     view! {
         <div class="space-y-3">
             {(0..2).map(|_| view! {
-                <div class="rounded-xl border border-border p-4">
+                <div class="rounded-2xl border border-border bg-card p-4">
                     <div class="flex items-center gap-3">
                         <div class="h-2.5 w-2.5 rounded-full bg-muted"></div>
                         <div class="flex-1 space-y-2">

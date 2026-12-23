@@ -1,13 +1,18 @@
 //! UI theme (light / dark / system) persistence in `localStorage`.
 //!
-//! An inline script injected into `<head>` applies the saved theme before
-//! first paint, so the page doesn't flash the wrong theme during hydration.
+//! An inline script injected into `<head>` applies the saved theme and updates
+//! `<meta name="theme-color">` before first paint, so neither the page nor the
+//! mobile/PWA status bar flashes the wrong colors during hydration.
 
 pub const STORAGE_KEY: &str = "nanorp-theme";
 pub const DEFAULT_THEME: &str = "system";
 
-/// Inline `<script>` body that reads the persisted theme and toggles the
-/// `dark` class on `<html>` *before* the page renders. Rendered into `<head>`.
+pub const THEME_COLOR_LIGHT: &str = "#f8fafc";
+pub const THEME_COLOR_DARK: &str = "#0b101b";
+
+/// Inline `<script>` body that reads the persisted theme, toggles the `dark`
+/// class on `<html>`, and synchronizes the PWA `theme-color` meta tag *before*
+/// first paint. Also registers the PWA service worker on load.
 pub fn theme_init_script() -> &'static str {
     r#"
     (function () {
@@ -17,7 +22,16 @@ pub fn theme_init_script() -> &'static str {
             var dark = t === 'dark' || (t === 'system' && mq.matches);
             document.documentElement.classList.toggle('dark', dark);
             document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) {
+                meta.setAttribute('content', dark ? '#0b101b' : '#f8fafc');
+            }
         } catch (e) {}
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', function () {
+                navigator.serviceWorker.register('/sw.js').catch(function () {});
+            });
+        }
     })();
     "#
 }
@@ -45,7 +59,8 @@ mod client {
             .unwrap_or(false)
     }
 
-    /// Toggle the `dark` class on `<html>` for the given theme value.
+    /// Toggle the `dark` class on `<html>` and update the PWA `theme-color`
+    /// meta tag for the given theme value.
     pub fn apply(theme: &str) {
         let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
             return;
@@ -64,6 +79,16 @@ mod client {
             let _ = root
                 .style()
                 .set_property("color-scheme", if dark { "dark" } else { "light" });
+        }
+        if let Ok(Some(meta)) = doc.query_selector("meta[name='theme-color']") {
+            let _ = meta.set_attribute(
+                "content",
+                if dark {
+                    THEME_COLOR_DARK
+                } else {
+                    THEME_COLOR_LIGHT
+                },
+            );
         }
     }
 

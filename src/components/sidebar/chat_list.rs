@@ -1,3 +1,9 @@
+use crate::components::ui::classes::{BTN_OUTLINE, BTN_PRIMARY, INPUT};
+use crate::components::ui::confirm::use_confirm;
+use crate::components::ui::dropdown_menu::{
+    DropdownAlign, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator,
+    DropdownMenuTrigger,
+};
 use crate::components::ui::modal::Modal;
 use crate::components::ui::scroll_area::ScrollArea;
 use crate::components::ui::toast::use_toast;
@@ -116,8 +122,6 @@ pub fn ChatList(
 ) -> impl IntoView {
     let scroll_ref = NodeRef::<html::Div>::new();
 
-    // Fetch the next page a little before the list bottoms out, so scrolling
-    // feels continuous instead of stopping at a button.
     let on_scroll = Callback::new(move |_: ()| {
         let Some(cb) = on_load_more else { return };
         if !has_more.get_untracked() || loading.get_untracked() {
@@ -136,18 +140,18 @@ pub fn ChatList(
             <Show
                 when=move || !chats.get().is_empty()
                 fallback=move || view! {
-                    <p class="px-4 py-8 text-center text-sm leading-6 text-muted-foreground">
-                        {move || empty_text.get().unwrap_or_else(|| {
-                            "No conversations yet. Select a character to start chatting.".to_string()
-                        })}
-                    </p>
+                    <div class="px-5 py-10 text-center">
+                        <p class="text-xs leading-relaxed text-muted-foreground">
+                            {move || empty_text.get().unwrap_or_else(|| {
+                                "No conversations yet. Pick a character to start a story.".to_string()
+                            })}
+                        </p>
+                    </div>
                 }
             >
-                <div class="space-y-1 p-2">
+                <div class="space-y-0.5 p-2">
                     <For
                         each=move || chats.get()
-                        // Changed summaries must remount their row so refreshed
-                        // titles, previews, and timestamps replace StoredValues.
                         key=|chat| (chat.session_id, chat.updated_at)
                         let:chat
                     >
@@ -161,23 +165,20 @@ pub fn ChatList(
                         />
                     </For>
 
-                    // Scrolling normally triggers the next page, but keep the
-                    // button: it's the keyboard path, and it's the only way in
-                    // if the list somehow doesn't overflow.
                     <Show when=move || has_more.get() || loading.get()>
                         <div class="py-2 text-center">
                             <Show
                                 when=move || !loading.get()
                                 fallback=|| view! {
-                                    <span class="inline-flex min-h-11 items-center gap-2 text-xs text-muted-foreground">
+                                    <span class="inline-flex min-h-9 items-center gap-2 text-xs text-muted-foreground">
                                         <span class="h-3 w-3 animate-spin rounded-full border-2 border-muted-foreground/30 border-t-muted-foreground" aria-hidden="true"></span>
-                                        "Loading conversations…"
+                                        "Loading…"
                                     </span>
                                 }
                             >
                                 <button
                                     type="button"
-                                    class="inline-flex min-h-11 items-center rounded-md border border-input bg-background px-4 text-xs font-medium text-muted-foreground shadow-sm transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                    class="inline-flex min-h-9 items-center rounded-xl border border-input bg-background px-4 text-xs font-medium text-muted-foreground shadow-xs transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                     on:click=move |_| {
                                         if let Some(cb) = on_load_more {
                                             cb.run(());
@@ -217,22 +218,12 @@ fn ChatRow(
     let machine_time = StoredValue::new(chat.updated_at.to_rfc3339());
     let initial = StoredValue::new(crate::components::avatar::initial(&chat.character_name));
     let gradient = StoredValue::new(crate::components::avatar::gradient(&chat.character_name));
-    let actions_label = StoredValue::new(format!(
-        "Conversation actions for {}",
-        chat.title
-            .as_deref()
-            .map(str::trim)
-            .filter(|title| !title.is_empty())
-            .unwrap_or(&chat.character_name)
-    ));
     let is_deleting = Signal::derive(move || deleting_id.get() == Some(session_id));
     let avatar_url = StoredValue::new(
         chat.character_avatar_path
             .clone()
             .map(|rel| format!("/{rel}")),
     );
-    // Prefer the session title (auto-generated or user-set); fall back to the
-    // character's name.
     let title = RwSignal::new(
         chat.title
             .clone()
@@ -246,17 +237,6 @@ fn ChatRow(
             .unwrap_or_else(|| "No messages yet".to_string()),
     );
 
-    // Two-step inline delete confirmation. Instead of covering the title with
-    // tiny icon targets, confirmation gets its own full row and 44px actions.
-    let confirming = RwSignal::new(false);
-    let arm_confirm = move || {
-        confirming.set(true);
-        leptos::leptos_dom::helpers::set_timeout(
-            move || confirming.set(false),
-            std::time::Duration::from_secs(6),
-        );
-    };
-
     let on_click = move |_| {
         if let Some(cb) = on_select {
             cb.run(());
@@ -264,18 +244,17 @@ fn ChatRow(
     };
 
     let toast = use_toast();
-    let actions_open = RwSignal::new(false);
-    let renaming = RwSignal::new(false);
+    let confirm = use_confirm();
+    let rename_open = RwSignal::new(false);
     let rename_value = RwSignal::new(title.get_untracked());
     let pending = RwSignal::new(None::<PendingRowAction>);
     let action_error = RwSignal::new(None::<String>);
 
-    let close_actions = Callback::new(move |_| {
+    let close_rename = Callback::new(move |_| {
         if pending.get_untracked().is_some() {
             return;
         }
-        actions_open.set(false);
-        renaming.set(false);
+        rename_open.set(false);
         action_error.set(None);
     });
 
@@ -284,8 +263,7 @@ fn ChatRow(
         if pending.get_untracked().is_some() {
             return;
         }
-        let requested = rename_value.get_untracked();
-        let requested = requested.trim().to_string();
+        let requested = rename_value.get_untracked().trim().to_string();
         if requested.is_empty() {
             action_error.set(Some("Enter a conversation title.".to_string()));
             return;
@@ -297,7 +275,7 @@ fn ChatRow(
             return;
         }
         if requested == title.get_untracked() {
-            close_actions.run(());
+            close_rename.run(());
             return;
         }
 
@@ -315,8 +293,7 @@ fn ChatRow(
                             .filter(|value| !value.trim().is_empty())
                             .unwrap_or_else(|| title.get_untracked()),
                     );
-                    actions_open.set(false);
-                    renaming.set(false);
+                    rename_open.set(false);
                     if let Some(callback) = on_renamed {
                         callback.run(());
                     }
@@ -327,6 +304,7 @@ fn ChatRow(
         });
     });
 
+    let toast_for_export = toast.clone();
     let start_export = Callback::new(move |format: ChatExportFormat| {
         if pending.get_untracked().is_some() {
             return;
@@ -335,249 +313,235 @@ fn ChatRow(
             ChatExportFormat::Json => PendingRowAction::Json,
             ChatExportFormat::Markdown => PendingRowAction::Markdown,
         };
-        action_error.set(None);
         pending.set(Some(action));
-        let toast = toast.clone();
+        let toast = toast_for_export.clone();
         leptos::task::spawn_local(async move {
             let result = export_chat_session(session_id, format).await;
             pending.set(None);
             match result {
                 Ok(file) => match download_export(file) {
-                    Ok(()) => {
-                        actions_open.set(false);
-                        renaming.set(false);
-                        toast.success("Conversation exported");
-                    }
-                    Err(error) => action_error.set(Some(error)),
+                    Ok(()) => toast.success("Conversation exported"),
+                    Err(error) => toast.error(format!("Export failed: {error}")),
                 },
-                Err(error) => action_error.set(Some(error.to_string())),
+                Err(error) => toast.error(format!("Export failed: {error}")),
             }
         });
     });
 
+    let request_delete = Callback::new(move |_: ()| {
+        if is_deleting.get_untracked() {
+            return;
+        }
+        let current_title = title.get_untracked();
+        confirm.destructive(
+            "Delete conversation?",
+            format!("This permanently deletes \"{current_title}\" and all its messages. This cannot be undone."),
+            "Delete",
+            move || {
+                if let Some(cb) = on_delete {
+                    cb.run(session_id);
+                }
+            },
+        );
+    });
+
     view! {
         <div class="group/row relative">
-            <Show
-                when=move || confirming.get()
-                fallback=move || view! {
-                    <A
-                        href=format!("/chat/{}", session_id)
-                        attr:class=move || {
-                            let base = "flex min-h-[76px] items-center gap-3 rounded-lg py-3 pl-3 pr-14 text-left text-sm transition-colors hover:bg-accent cursor-pointer no-underline";
-                            if is_active.get() {
-                                format!("{} bg-accent", base)
-                            } else {
-                                base.to_string()
-                            }
-                        }
-                        attr:aria-current=move || is_active.get().then_some("page")
-                        on:click=on_click
-                    >
-                        {match avatar_url.get_value() {
-                            Some(url) => view! {
-                                <img src=url alt="" class="h-10 w-10 shrink-0 rounded-full object-cover" />
-                            }.into_any(),
-                            None => view! {
-                                <div class=format!(
-                                    "flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br {} text-xs font-medium text-white",
-                                    gradient.get_value()
-                                )>
-                                    {initial.get_value()}
-                                </div>
-                            }.into_any(),
-                        }}
-                        <div class="min-w-0 flex-1">
-                            <div class="flex items-center justify-between gap-2">
-                                <p class="truncate font-medium leading-5">{title.get()}</p>
-                                <time datetime=machine_time.get_value() title=full_time.get_value() class="shrink-0 text-[11px] text-muted-foreground">{time_str.get_value()}</time>
-                            </div>
-                            <Show
-                                when=move || is_generating.get()
-                                fallback=move || view! {
-                                    <p class="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">{last_message.get_value()}</p>
-                                }
-                            >
-                                <p class="mt-1 flex items-center gap-1.5 text-xs font-medium leading-5 text-primary" role="status">
-                                    <span class="h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-primary/30 border-t-primary" aria-hidden="true"></span>
-                                    "Generating reply…"
-                                </p>
-                            </Show>
-                        </div>
-                    </A>
+            <A
+                href=format!("/chat/{}", session_id)
+                attr:class=move || {
+                    let base = "relative flex min-h-[64px] items-center gap-3 rounded-xl py-2.5 pl-3 pr-10 text-left text-sm transition-colors cursor-pointer no-underline";
+                    if is_active.get() {
+                        format!("{} bg-accent/90 text-foreground shadow-xs", base)
+                    } else {
+                        format!("{} hover:bg-accent/55 text-foreground/90", base)
+                    }
+                }
+                attr:aria-current=move || is_active.get().then_some("page")
+                on:click=on_click
+            >
+                <Show when=move || is_active.get()>
+                    <span class="absolute left-0 top-2.5 bottom-2.5 w-1 rounded-r-full bg-primary" aria-hidden="true" />
+                </Show>
 
+                {match avatar_url.get_value() {
+                    Some(url) => view! {
+                        <img src=url alt="" class="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-border/60" />
+                    }.into_any(),
+                    None => view! {
+                        <div class=format!(
+                            "flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br {} text-xs font-semibold text-white shadow-xs",
+                            gradient.get_value()
+                        )>
+                            {initial.get_value()}
+                        </div>
+                    }.into_any(),
+                }}
+                <div class="min-w-0 flex-1">
+                    <div class="flex items-center justify-between gap-2">
+                        <p class="truncate text-sm font-medium leading-5">{move || title.get()}</p>
+                        <time
+                            datetime=machine_time.get_value()
+                            title=full_time.get_value()
+                            class="shrink-0 text-[11px] tabular-nums text-muted-foreground"
+                        >
+                            {time_str.get_value()}
+                        </time>
+                    </div>
+                    <Show
+                        when=move || is_generating.get()
+                        fallback=move || view! {
+                            <p class="mt-0.5 truncate text-xs leading-5 text-muted-foreground">
+                                {last_message.get_value()}
+                            </p>
+                        }
+                    >
+                        <p class="mt-0.5 flex items-center gap-1.5 text-xs font-medium leading-5 text-primary" role="status">
+                            <span class="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-2 border-primary/30 border-t-primary" aria-hidden="true"></span>
+                            "Generating reply…"
+                        </p>
+                    </Show>
+                </div>
+            </A>
+
+            <div class="absolute right-1 top-1/2 -translate-y-1/2">
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        class="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground opacity-0 transition-all \
+                               hover:bg-background/80 hover:text-foreground focus-visible:opacity-100 group-hover/row:opacity-100 \
+                               group-focus-within/row:opacity-100 pointer-coarse:opacity-100"
+                    >
+                        <span class="sr-only">
+                            {move || format!("Conversation actions for {}", title.get())}
+                        </span>
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
+                             fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                             stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="12" cy="12" r="1"/>
+                            <circle cx="19" cy="12" r="1"/>
+                            <circle cx="5" cy="12" r="1"/>
+                        </svg>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align=DropdownAlign::End>
+                        <DropdownMenuItem
+                            disabled=Signal::derive(move || pending.get().is_some())
+                            on_select=Callback::new(move |_| {
+                                rename_value.set(title.get_untracked());
+                                action_error.set(None);
+                                rename_open.set(true);
+                            })
+                        >
+                            <span class="flex items-center gap-2">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4Z"/></svg>
+                                "Rename"
+                            </span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                            disabled=Signal::derive(move || pending.get().is_some())
+                            on_select=Callback::new(move |_| start_export.run(ChatExportFormat::Markdown))
+                        >
+                            <span class="flex items-center gap-2">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></svg>
+                                {move || if pending.get() == Some(PendingRowAction::Markdown) { "Exporting Markdown…" } else { "Export Markdown" }}
+                            </span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                            disabled=Signal::derive(move || pending.get().is_some())
+                            on_select=Callback::new(move |_| start_export.run(ChatExportFormat::Json))
+                        >
+                            <span class="flex items-center gap-2">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                                {move || if pending.get() == Some(PendingRowAction::Json) { "Exporting JSON…" } else { "Export JSON" }}
+                            </span>
+                        </DropdownMenuItem>
+                        <Show when=move || on_delete.is_some()>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                                class="text-destructive focus:bg-destructive focus:text-destructive-foreground hover:bg-destructive hover:text-destructive-foreground"
+                                disabled=Signal::derive(move || is_deleting.get() || pending.get().is_some())
+                                on_select=request_delete
+                            >
+                                <span class="flex items-center gap-2">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+                                    {move || if is_deleting.get() { "Deleting…" } else { "Delete" }}
+                                </span>
+                            </DropdownMenuItem>
+                        </Show>
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            </div>
+
+            <Modal
+                open=rename_open
+                label=Signal::derive(|| "Rename conversation".to_string())
+                class="max-w-sm p-5 sm:p-6"
+                compact=true
+                on_close=close_rename
+            >
+                <div class="flex items-start justify-between gap-3">
+                    <h2 class="text-base font-semibold tracking-tight">"Rename conversation"</h2>
                     <button
                         type="button"
-                        class="absolute right-1 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover/row:opacity-100 pointer-coarse:opacity-100 disabled:opacity-60"
-                        title="Conversation actions"
-                        aria-label=actions_label.get_value()
-                        aria-haspopup="dialog"
-                        disabled=move || is_deleting.get()
-                        on:click=move |ev| {
-                            ev.prevent_default();
-                            ev.stop_propagation();
-                            action_error.set(None);
-                            renaming.set(false);
-                            actions_open.set(true);
-                        }
+                        class="-mr-1.5 -mt-1.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                        aria-label="Close"
+                        on:click=move |_| close_rename.run(())
                     >
-                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
                     </button>
-                }
-            >
-                <div role="alert" class="rounded-lg border border-destructive/30 bg-destructive/5 p-3">
-                    <p class="text-sm font-medium">"Delete this conversation?"</p>
-                    <p class="mt-0.5 truncate text-xs text-muted-foreground" title=title.get()>{title.get()}</p>
-                    <div class="mt-3 grid grid-cols-2 gap-2">
+                </div>
+                <form
+                    class="mt-4"
+                    on:submit=move |event| {
+                        event.prevent_default();
+                        save_rename.run(());
+                    }
+                >
+                    <label for=format!("conversation-title-{session_id}") class="block text-xs font-medium text-muted-foreground">
+                        "Conversation title"
+                    </label>
+                    <input
+                        id=format!("conversation-title-{session_id}")
+                        type="text"
+                        required
+                        autofocus
+                        maxlength=MAX_CHAT_TITLE_CHARS
+                        autocomplete="off"
+                        class=format!("{} mt-1.5", INPUT)
+                        prop:value=move || rename_value.get()
+                        on:input=move |event| {
+                            rename_value.set(event_target_value(&event));
+                            action_error.set(None);
+                        }
+                        disabled=move || pending.get().is_some()
+                    />
+                    <p class="mt-1.5 text-xs text-muted-foreground">"Up to 100 characters."</p>
+                    <Show when=move || action_error.get().is_some()>
+                        <p role="alert" class="mt-3 break-words rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive">
+                            {move || action_error.get().unwrap_or_default()}
+                        </p>
+                    </Show>
+                    <div class="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                         <button
                             type="button"
-                            class="inline-flex min-h-11 items-center justify-center rounded-md border border-input bg-background px-3 text-xs font-medium shadow-sm hover:bg-accent disabled:opacity-60"
-                            disabled=move || is_deleting.get()
-                            on:click=move |_| confirming.set(false)
+                            class=format!("{} min-h-10 w-full sm:w-auto", BTN_OUTLINE)
+                            disabled=move || pending.get().is_some()
+                            on:click=move |_| close_rename.run(())
                         >
                             "Cancel"
                         </button>
                         <button
-                            type="button"
-                            class="inline-flex min-h-11 items-center justify-center rounded-md bg-destructive px-3 text-xs font-medium text-destructive-foreground shadow-sm hover:bg-destructive/90 disabled:opacity-60"
-                            disabled=move || is_deleting.get()
-                            on:click=move |_| {
-                                if is_deleting.get_untracked() {
-                                    return;
-                                }
-                                confirming.set(false);
-                                if let Some(cb) = on_delete {
-                                    cb.run(session_id);
-                                }
-                            }
+                            type="submit"
+                            class=format!("{} min-h-10 w-full sm:w-auto", BTN_PRIMARY)
+                            disabled=move || pending.get().is_some()
                         >
-                            {move || if is_deleting.get() { "Deleting…" } else { "Delete" }}
+                            {move || if pending.get() == Some(PendingRowAction::Rename) {
+                                "Saving…"
+                            } else {
+                                "Save"
+                            }}
                         </button>
                     </div>
-                </div>
-            </Show>
-
-            <Modal
-                open=actions_open
-                label=Signal::derive(move || {
-                    if renaming.get() {
-                        "Rename conversation".to_string()
-                    } else {
-                        "Conversation actions".to_string()
-                    }
-                })
-                class="max-w-sm p-4 sm:m-4 sm:p-6"
-                on_close=close_actions
-            >
-                <Show
-                    when=move || renaming.get()
-                    fallback=move || view! {
-                        <h2 class="pr-8 text-lg font-semibold">"Conversation actions"</h2>
-                        <p class="mt-1 truncate text-sm text-muted-foreground" title=title.get()>{title.get()}</p>
-                        <div class="mt-5 flex flex-col gap-2">
-                            <button
-                                type="button"
-                                class="inline-flex min-h-11 w-full items-center rounded-md border border-input bg-background px-4 text-left text-sm font-medium shadow-sm hover:bg-accent disabled:opacity-60"
-                                disabled=move || pending.get().is_some()
-                                on:click=move |_| {
-                                    rename_value.set(title.get_untracked());
-                                    action_error.set(None);
-                                    renaming.set(true);
-                                }
-                            >
-                                "Rename"
-                            </button>
-                            <button
-                                type="button"
-                                class="inline-flex min-h-11 w-full items-center rounded-md border border-input bg-background px-4 text-left text-sm font-medium shadow-sm hover:bg-accent disabled:opacity-60"
-                                disabled=move || pending.get().is_some()
-                                on:click=move |_| start_export.run(ChatExportFormat::Json)
-                            >
-                                {move || if pending.get() == Some(PendingRowAction::Json) {
-                                    "Exporting JSON…"
-                                } else {
-                                    "Export JSON"
-                                }}
-                            </button>
-                            <button
-                                type="button"
-                                class="inline-flex min-h-11 w-full items-center rounded-md border border-input bg-background px-4 text-left text-sm font-medium shadow-sm hover:bg-accent disabled:opacity-60"
-                                disabled=move || pending.get().is_some()
-                                on:click=move |_| start_export.run(ChatExportFormat::Markdown)
-                            >
-                                {move || if pending.get() == Some(PendingRowAction::Markdown) {
-                                    "Exporting Markdown…"
-                                } else {
-                                    "Export Markdown"
-                                }}
-                            </button>
-                            <Show when=move || on_delete.is_some()>
-                                <button
-                                    type="button"
-                                    class="inline-flex min-h-11 w-full items-center rounded-md border border-destructive/30 bg-background px-4 text-left text-sm font-medium text-destructive shadow-sm hover:bg-destructive/10 disabled:opacity-60"
-                                    disabled=move || pending.get().is_some()
-                                    on:click=move |_| {
-                                        actions_open.set(false);
-                                        action_error.set(None);
-                                        arm_confirm();
-                                    }
-                                >
-                                    "Delete"
-                                </button>
-                            </Show>
-                        </div>
-                    }
-                >
-                    <form on:submit=move |event| {
-                        event.prevent_default();
-                        save_rename.run(());
-                    }>
-                        <h2 class="text-lg font-semibold">"Rename conversation"</h2>
-                        <label for=format!("conversation-title-{session_id}") class="mt-5 block text-sm font-medium">
-                            "Conversation title"
-                        </label>
-                        <input
-                            id=format!("conversation-title-{session_id}")
-                            type="text"
-                            required
-                            maxlength=MAX_CHAT_TITLE_CHARS
-                            autocomplete="off"
-                            class="mt-2 h-11 w-full rounded-md border border-input bg-background px-3 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
-                            prop:value=move || rename_value.get()
-                            on:input=move |event| rename_value.set(event_target_value(&event))
-                            disabled=move || pending.get().is_some()
-                        />
-                        <p class="mt-1.5 text-xs text-muted-foreground">"Up to 100 characters."</p>
-                        <div class="mt-5 grid grid-cols-2 gap-2">
-                            <button
-                                type="button"
-                                class="inline-flex min-h-11 items-center justify-center rounded-md border border-input bg-background px-4 text-sm font-medium shadow-sm hover:bg-accent disabled:opacity-60"
-                                disabled=move || pending.get().is_some()
-                                on:click=move |_| close_actions.run(())
-                            >
-                                "Cancel"
-                            </button>
-                            <button
-                                type="submit"
-                                class="inline-flex min-h-11 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground shadow-sm hover:bg-primary/90 disabled:opacity-60"
-                                disabled=move || pending.get().is_some()
-                            >
-                                {move || if pending.get() == Some(PendingRowAction::Rename) {
-                                    "Saving…"
-                                } else {
-                                    "Save"
-                                }}
-                            </button>
-                        </div>
-                    </form>
-                </Show>
-                <Show when=move || action_error.get().is_some()>
-                    <p role="alert" class="mt-3 break-words rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
-                        {move || action_error.get().unwrap_or_default()}
-                    </p>
-                </Show>
-                <Show when=move || pending.get().is_some()>
-                    <p role="status" class="sr-only" aria-live="polite">"Conversation action in progress."</p>
-                </Show>
+                </form>
             </Modal>
         </div>
     }

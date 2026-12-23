@@ -61,6 +61,14 @@ pub enum GenerationOutcome {
     Failed,
 }
 
+/// Metadata describing an in-flight server-side generation for a session,
+/// returned so a refreshed page or second tab can seamlessly re-attach.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveGenerationInfo {
+    pub model: String,
+    pub provider_id: Uuid,
+}
+
 /// The role of a message sender, matching LLM API conventions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

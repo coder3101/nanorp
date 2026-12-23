@@ -32,20 +32,12 @@ pub fn Sidebar(
     let chats = RwSignal::new(Vec::<ChatSummary>::new());
     let load_error = RwSignal::new(None::<String>);
     let loading = RwSignal::new(false);
-    // The last response filled the page it asked for, so assume there's more.
     let has_more = RwSignal::new(false);
-    // Each request claims the next id and a response carrying a stale one is
-    // discarded, so a slow early search can't land on top of a later one.
     let request_id = StoredValue::new(0u32);
-    // Rows *returned* so far, which is where the next page starts. Counting the
-    // rows we kept instead would stall if a whole page were deduped away.
     let next_offset = StoredValue::new(0u32);
 
     let query = RwSignal::new(String::new());
-    // `query` once typing settles — this is what actually gets sent.
     let applied_query = RwSignal::new(String::new());
-
-    // Bumped to force a refresh: after a deletion, or from the error retry.
     let refetch = RwSignal::new(0u32);
 
     let fetch = move |offset: u32, limit: u32, replace: bool| {
@@ -73,9 +65,6 @@ pub fn Sidebar(
                         next_offset.update_value(|o| *o += page.len() as u32);
                         chats.update(|list| {
                             for chat in page {
-                                // Rows shift position as `updated_at` changes,
-                                // so an offset page can hand back a row we
-                                // already hold — and `For` needs unique keys.
                                 if !list.iter().any(|c| c.session_id == chat.session_id) {
                                     list.push(chat);
                                 }
@@ -88,22 +77,15 @@ pub fn Sidebar(
         });
     };
 
-    // Re-request as many rows as are already on screen instead of collapsing to
-    // the first page, so a refresh doesn't undo the user's scrolling.
     let reload = move || {
         let loaded = chats.get_untracked().len() as u32;
         fetch(0, loaded.max(PAGE_SIZE), true);
     };
 
-    // Initial load, then whenever the active session changes (a new
-    // conversation has to appear, and previews and ordering shift), a search
-    // settles, or something asks for a refresh.
     Effect::new(move |_| {
         let _ = current_session_id.get();
         let _ = applied_query.get();
         let _ = refetch.get();
-        // A finished generation may have auto-titled the session and changed
-        // its preview and ordering, even when the finished-map size is stable.
         let _ = generation.finished.get();
         reload();
     });
@@ -115,8 +97,13 @@ pub fn Sidebar(
         fetch(next_offset.get_value(), PAGE_SIZE, false);
     });
 
-    // Debounced so a search doesn't fire a request per keystroke.
     let debounce = StoredValue::new_local(None::<leptos::leptos_dom::helpers::TimeoutHandle>);
+    on_cleanup(move || {
+        if let Some(handle) = debounce.get_value() {
+            handle.clear();
+        }
+    });
+
     let on_search_input = move |ev: leptos::ev::Event| {
         let input = ev
             .target()
@@ -129,15 +116,23 @@ pub fn Sidebar(
         }
         debounce.set_value(
             leptos::leptos_dom::helpers::set_timeout_with_handle(
-                move || applied_query.set(query.get_untracked().trim().to_string()),
+                move || {
+                    let _ = applied_query.try_set(query.get_untracked().trim().to_string());
+                },
                 std::time::Duration::from_millis(SEARCH_DEBOUNCE_MS),
             )
             .ok(),
         );
     };
 
-    // Keep the box mounted while a search is active even if it matched nothing,
-    // otherwise there'd be no way to clear it.
+    let clear_search = move |_| {
+        if let Some(handle) = debounce.get_value() {
+            handle.clear();
+        }
+        query.set(String::new());
+        applied_query.set(String::new());
+    };
+
     let show_search =
         Signal::derive(move || !chats.get().is_empty() || !query.get().trim().is_empty());
 
@@ -145,9 +140,9 @@ pub fn Sidebar(
         if loading.get() && chats.get().is_empty() {
             "Loading conversations…".to_string()
         } else if load_error.get().is_some() && chats.get().is_empty() {
-            "Conversations are unavailable right now. Try again above.".to_string()
+            "Conversations are unavailable right now.".to_string()
         } else if query.get().trim().is_empty() {
-            "No conversations yet. Select a character to start chatting.".to_string()
+            "No conversations yet. Pick a character to start a story.".to_string()
         } else {
             "No conversations match your search.".to_string()
         }
@@ -161,9 +156,6 @@ pub fn Sidebar(
 
     let on_renamed = Callback::new(move |_| refetch.update(|value| *value += 1));
 
-    // Delete a conversation: call the backend, refetch, and navigate away if
-    // the deleted conversation is the one currently open. Only one delete may
-    // be in flight, which also makes repeated confirmation clicks harmless.
     let deleting_id = RwSignal::new(None::<Uuid>);
     let on_delete = Callback::new(move |session_id: Uuid| {
         if deleting_id.get_untracked().is_some() {
@@ -190,26 +182,24 @@ pub fn Sidebar(
     });
 
     view! {
-        <div class="flex h-full flex-col border-r border-border bg-muted/40">
-            <div class="flex h-14 items-center border-b border-border pl-4 pr-2">
+        <div class="flex h-full flex-col border-r border-border bg-sidebar">
+            <div class="flex h-14 shrink-0 items-center border-b border-border/80 pl-4 pr-2">
                 <A
                     href="/"
-                    attr:class="flex min-w-0 flex-1 items-center gap-2 no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    attr:class="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-1 no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     on:click=move |_| notify.run(())
                 >
-                    // Simplified mark, not the full logo: at nav size the detailed
-                    // artwork is illegible.
-                    <img src="/mark.png" alt="" class="h-5 w-auto shrink-0" />
-                    <h1 class="font-semibold text-lg tracking-tight text-foreground">"NanoRP"</h1>
+                    <img src="/logo.png" alt="" class="h-7 w-7 shrink-0 rounded-lg object-cover shadow-xs" />
+                    <span class="text-base font-bold tracking-tight text-foreground">"NanoRP"</span>
                 </A>
                 {on_close.map(|close| view! {
                     <button
                         type="button"
-                        class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         aria-label="Close menu"
                         on:click=move |_| close.run(())
                     >
-                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"
+                        <svg xmlns="http://www.w3.org/2000/svg" width="19" height="19" viewBox="0 0 24 24"
                              fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
                              stroke-linejoin="round" aria-hidden="true">
                             <path d="M18 6 6 18"/>
@@ -219,60 +209,80 @@ pub fn Sidebar(
                 })}
             </div>
 
-            <div class="p-3">
+            <div class="p-3 pb-2">
                 <A
                     href="/characters"
-                    attr:class="inline-flex w-full items-center justify-center gap-2 rounded-lg text-sm font-medium \
-                           transition-colors focus-visible:outline-none focus-visible:ring-2 \
-                           focus-visible:ring-ring bg-primary text-primary-foreground shadow \
-                           hover:bg-primary/90 min-h-11 px-4 no-underline"
+                    attr:class="inline-flex w-full items-center justify-center gap-2 rounded-xl text-sm font-medium \
+                           transition-all active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 \
+                           focus-visible:ring-ring bg-primary text-primary-foreground shadow-sm \
+                           hover:bg-primary/90 min-h-10 px-4 no-underline pointer-coarse:min-h-11"
                     on:click=on_new_chat
                 >
                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
-                         fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                         fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M5 12h14M12 5v14"/>
                     </svg>
                     "New chat"
                 </A>
             </div>
 
-            // Searches every conversation on the server, not just the pages
-            // already loaded.
             <Show when=move || show_search.get()>
                 <div class="px-3 pb-2">
                     <div class="relative">
                         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24"
                              fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-                             class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground">
+                             aria-hidden="true"
+                             class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">
                             <circle cx="11" cy="11" r="8"/>
                             <path d="m21 21-4.3-4.3"/>
                         </svg>
                         <input
-                            type="search"
-                            class="h-11 w-full rounded-lg border border-input bg-background pl-8 pr-3 text-sm \
-                                   shadow-sm transition-colors placeholder:text-muted-foreground \
-                                   focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            placeholder="Search chats..."
+                            type="text"
+                            class="h-9 w-full rounded-xl border border-input/80 bg-background/80 pl-8.5 pr-8 text-sm \
+                                   shadow-xs transition-all placeholder:text-muted-foreground/75 \
+                                   focus-visible:outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+                            placeholder="Search chats…"
                             aria-label="Search conversations"
                             prop:value=move || query.get()
                             on:input=on_search_input
                         />
+                        <Show when=move || !query.get().is_empty()>
+                            <button
+                                type="button"
+                                class="absolute right-1.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                                aria-label="Clear search"
+                                on:click=clear_search
+                            >
+                                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24"
+                                     fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                                     stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M18 6 6 18"/>
+                                    <path d="m6 6 12 12"/>
+                                </svg>
+                            </button>
+                        </Show>
                     </div>
                 </div>
             </Show>
 
+            <Show when=move || !chats.get().is_empty()>
+                <div class="px-4 pb-1 pt-1">
+                    <span class="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+                        {move || if applied_query.get().is_empty() { "Conversations" } else { "Search results" }}
+                    </span>
+                </div>
+            </Show>
+
             <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-                // Keep already-loaded rows usable when a refresh or a later page
-                // fails, rather than replacing the whole list with an error.
                 <Show when=move || load_error.get().is_some()>
-                    <div role="alert" class="mx-3 mt-2 shrink-0 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">
-                        <p class="font-medium text-destructive">"Couldn't load conversations"</p>
+                    <div role="alert" class="mx-3 mt-1 shrink-0 rounded-xl border border-destructive/30 bg-destructive/8 p-3 text-sm">
+                        <p class="text-xs font-semibold text-destructive">"Couldn't load conversations"</p>
                         <p class="mt-0.5 break-words text-xs text-muted-foreground">
                             {move || load_error.get().unwrap_or_default()}
                         </p>
                         <button
                             type="button"
-                            class="mt-2 inline-flex min-h-11 items-center rounded-md border border-input bg-background px-4 text-xs font-medium shadow-sm transition-colors hover:bg-accent disabled:opacity-60"
+                            class="mt-2 inline-flex min-h-8 items-center rounded-lg border border-input bg-background px-3 text-xs font-medium shadow-xs transition-colors hover:bg-accent disabled:opacity-60"
                             disabled=move || loading.get()
                             on:click=move |_| refetch.update(|v| *v += 1)
                         >
@@ -294,7 +304,7 @@ pub fn Sidebar(
                 />
             </div>
 
-            <div class="border-t border-border p-2">
+            <div class="shrink-0 border-t border-border/80 p-2.5">
                 <Nav on_navigate=notify />
             </div>
         </div>

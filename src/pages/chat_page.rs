@@ -4,15 +4,20 @@ use crate::components::chat::message_list::MessageList;
 use crate::components::layout::CurrentSession;
 use crate::components::ui::toast::use_toast;
 use crate::models::character::Character;
-use crate::models::message::{GenerationOutcome, ImageUpload, Message, MessageRole};
+use crate::models::message::{
+    ActiveGenerationInfo, Attachment, GenerationOutcome, ImageUpload, Message, MessageRole,
+};
 use crate::server::character::get_character;
 use crate::server::chat::{
-    edit_user_message, get_chat_messages, get_chat_session, stop_generation as request_stop,
-    stream_chat_reply, stream_regenerate,
+    edit_user_message, get_active_generation, get_chat_messages, get_chat_session,
+    resume_chat_stream, stop_generation as request_stop, stream_chat_reply, stream_regenerate,
 };
 use crate::server::settings::get_settings;
-use crate::services::generation_tracker::{use_generation_tracker, PendingSubmission};
+use crate::services::generation_tracker::{
+    use_generation_tracker, GenerationMeta, GenerationPhase, PendingSubmission,
+};
 use leptos::prelude::*;
+use leptos_router::components::A;
 use leptos_router::hooks::use_params_map;
 use uuid::Uuid;
 
@@ -20,6 +25,7 @@ use uuid::Uuid;
 struct SessionData {
     character: Option<Character>,
     messages: Vec<Message>,
+    active_generation: Option<ActiveGenerationInfo>,
 }
 
 async fn load_session(id: Uuid) -> Result<SessionData, String> {
@@ -27,13 +33,15 @@ async fn load_session(id: Uuid) -> Result<SessionData, String> {
     let Some(session) = session else {
         return Err("Session not found".to_string());
     };
-    let character = get_character(session.character_id)
-        .await
-        .map_err(|e| e.to_string())?;
-    let messages = get_chat_messages(id).await.map_err(|e| e.to_string())?;
+    let (character, messages, active_generation) = futures::join!(
+        get_character(session.character_id),
+        get_chat_messages(id),
+        get_active_generation(id),
+    );
     Ok(SessionData {
-        character,
-        messages,
+        character: character.map_err(|e| e.to_string())?,
+        messages: messages.map_err(|e| e.to_string())?,
+        active_generation: active_generation.ok().flatten(),
     })
 }
 
@@ -71,9 +79,11 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
     let character = RwSignal::new(Option::<Character>::None);
     let selected_provider = RwSignal::new(Option::<Uuid>::None);
     let selected_model = RwSignal::new(Option::<String>::None);
+    let has_any_provider = RwSignal::new(Option::<bool>::None);
     let load_error = RwSignal::new(Option::<String>::None);
     let history_error = RwSignal::new(Option::<String>::None);
     let clear_revision = RwSignal::new(0_u64);
+    let force_scroll_rev = RwSignal::new(0_u64);
     let notice_dismissed = RwSignal::new(false);
     let mounted = RwSignal::new(true);
 
@@ -101,28 +111,13 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
             .unwrap_or(true)
     });
 
-    let session_res = LocalResource::new(move || load_session(sid));
-    let loading = Signal::derive(move || session_res.get().is_none());
-    let load_tracker = tracker.clone();
-    Effect::new(move |_| match session_res.get() {
-        Some(Ok(data)) => {
-            load_error.set(None);
-            if load_tracker.reconcile_submission(sid, &data.messages) {
-                clear_revision.update(|revision| *revision += 1);
-            }
-            character.set(data.character.clone());
-            messages.set(data.messages.clone());
-        }
-        Some(Err(error)) => {
-            load_error.set(Some(error));
-            character.set(None);
-            messages.set(Vec::new());
-        }
-        None => {}
-    });
-
     let active_for_session = Signal::derive(move || tracker.active.get().get(&sid).cloned());
     let is_generating = Signal::derive(move || active_for_session.get().is_some());
+    let is_stopping = Signal::derive(move || {
+        active_for_session
+            .get()
+            .is_some_and(|active| active.phase.get() == GenerationPhase::Stopping)
+    });
     let streaming_msg_id = Signal::derive(move || is_generating.get().then_some(sid));
     let streaming_content = Signal::derive(move || {
         active_for_session
@@ -136,20 +131,17 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
     // route can therefore never replace the visible history.
     let tracker_finish = tracker.clone();
     let toast_finish = toast.clone();
-    let on_generation_finish = Callback::new(move |finished_sid: Uuid| {
-        if finished_sid != sid {
+    let reload_history = Callback::new(move |_: ()| {
+        if !mounted.get_untracked() {
             return;
         }
-        let visible = mounted.get_untracked();
         let tracker_finished = tracker_finish.clone();
         let toast_finished = toast_finish.clone();
         leptos::task::spawn_local(async move {
             match get_chat_messages(sid).await {
                 Ok(loaded) => {
-                    // This runs even off-screen because the pending submission
-                    // and draft belong to the app-scoped session, not the page.
                     let accepted = tracker_finished.reconcile_submission(sid, &loaded);
-                    if !visible {
+                    if !mounted.get_untracked() {
                         return;
                     }
                     history_error.set(None);
@@ -159,13 +151,11 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                     messages.set(loaded);
                 }
                 Err(error) => {
-                    if !visible {
+                    if !mounted.get_untracked() {
                         return;
                     }
                     let text = error.to_string();
-                    history_error.set(Some(text.clone()));
-                    // The tracker retains the streamed text off-screen; never
-                    // pretend a failed refresh means an empty conversation.
+                    history_error.set(Some(text));
                     if tracker_finished
                         .finished
                         .get_untracked()
@@ -180,6 +170,37 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
         });
     });
 
+    // Reconcile offscreen submissions even if the originating ChatSession
+    // already unmounted; visible reload is driven reactively by the Effect
+    // below so A -> B -> A navigation mid-generation still updates ChatSession #2!
+    let tracker_offscreen = tracker.clone();
+    let on_generation_finish = Callback::new(move |finished_sid: Uuid| {
+        if finished_sid != sid {
+            return;
+        }
+        if mounted.get_untracked() {
+            return;
+        }
+        let tracker_finished = tracker_offscreen.clone();
+        leptos::task::spawn_local(async move {
+            if let Ok(loaded) = get_chat_messages(sid).await {
+                tracker_finished.reconcile_submission(sid, &loaded);
+            }
+        });
+    });
+
+    // Reload persisted history whenever this session transitions from
+    // generating -> idle, whether the stream was started here or before a
+    // route round-trip (A -> B -> A) or after a page refresh re-attach.
+    let was_generating = StoredValue::new(is_generating.get_untracked());
+    Effect::new(move |_| {
+        let now_generating = is_generating.get();
+        if was_generating.get_value() && !now_generating {
+            reload_history.run(());
+        }
+        was_generating.set_value(now_generating);
+    });
+
     let refresh_after_accept = Callback::new(move |_: ()| {
         if !mounted.get_untracked() {
             return;
@@ -191,15 +212,135 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
         });
     });
 
-    // Created once under the component's stable owner, never inside the send
-    // handler: the Send button lives in a `<Show>` fallback that is disposed the
-    // instant generation starts, so a callback created there would be gone by
-    // the time the stream resolves and runs it — panicking the whole app.
+    let noop_accepted = Callback::new(move |_: ()| {});
+
+    // Helper to attach to an already-running server generation (used on
+    // page refresh, second tab, or returning from a backgrounded mobile PWA).
+    let tracker_attach = tracker.clone();
+    let toast_attach = toast.clone();
+    let attach_live = Callback::new(move |active_info: ActiveGenerationInfo| {
+        if tracker_attach.is_active(sid) {
+            return;
+        }
+        notice_dismissed.set(false);
+        if selected_provider.get_untracked().is_none() {
+            selected_provider.set(Some(active_info.provider_id));
+        }
+        if selected_model.get_untracked().is_none() {
+            selected_model.set(Some(active_info.model.clone()));
+        }
+        tracker_attach.start(
+            sid,
+            GenerationMeta {
+                replacing_response: false,
+                model: Some(active_info.model),
+                provider_id: Some(active_info.provider_id),
+            },
+            Box::pin(resume_chat_stream(sid)),
+            toast_attach.clone(),
+            noop_accepted,
+            on_generation_finish,
+        );
+    });
+
+    let session_res = LocalResource::new(move || load_session(sid));
+    let loading = Signal::derive(move || session_res.get().is_none());
+
+    // When a mobile PWA or background tab returns to the foreground, check
+    // whether the server is still generating (re-attach!) or finished while
+    // suspended (reconcile persisted history cleanly).
+    #[cfg(feature = "hydrate")]
+    {
+        use leptos::wasm_bindgen::closure::Closure;
+        use leptos::wasm_bindgen::JsCast;
+
+        let tracker_vis = tracker.clone();
+        let cb = Closure::<dyn FnMut(leptos::web_sys::Event)>::new(move |_| {
+            let hidden = leptos::web_sys::window()
+                .and_then(|w| w.document())
+                .map(|d| d.hidden())
+                .unwrap_or(false);
+            if hidden || !mounted.get_untracked() || loading.get_untracked() {
+                return;
+            }
+            if tracker_vis.is_active(sid) {
+                return;
+            }
+            let tracker_bg = tracker_vis.clone();
+            leptos::task::spawn_local(async move {
+                let (active, loaded) =
+                    futures::join!(get_active_generation(sid), get_chat_messages(sid));
+                if !mounted.get_untracked() {
+                    return;
+                }
+                if let Ok(loaded) = loaded {
+                    let prev_len = messages.with_untracked(|m| m.len());
+                    if tracker_bg.reconcile_submission(sid, &loaded) {
+                        clear_revision.update(|r| *r += 1);
+                    }
+                    if loaded.len() != prev_len {
+                        // Clear any stale transport failure caused by OS
+                        // suspending the fetch stream while backgrounded.
+                        tracker_bg.finished.update(|m| {
+                            m.remove(&sid);
+                        });
+                        history_error.set(None);
+                        messages.set(loaded);
+                    }
+                }
+                if let Ok(Some(info)) = active {
+                    attach_live.run(info);
+                }
+            });
+        });
+        let doc = leptos::web_sys::window().and_then(|w| w.document());
+        if let Some(ref d) = doc {
+            let _ =
+                d.add_event_listener_with_callback("visibilitychange", cb.as_ref().unchecked_ref());
+        }
+        let guard = StoredValue::new_local((doc, cb));
+        on_cleanup(move || {
+            guard.with_value(|(doc, cb)| {
+                if let Some(d) = doc {
+                    let _ = d.remove_event_listener_with_callback(
+                        "visibilitychange",
+                        cb.as_ref().unchecked_ref(),
+                    );
+                }
+            });
+        });
+    }
+
+    let load_tracker = tracker.clone();
+    Effect::new(move |_| match session_res.get() {
+        Some(Ok(data)) => {
+            load_error.set(None);
+            if load_tracker.reconcile_submission(sid, &data.messages) {
+                clear_revision.update(|revision| *revision += 1);
+            }
+            character.set(data.character.clone());
+            messages.set(data.messages.clone());
+
+            // If the page was refreshed (or opened in a second tab) while the
+            // server is still generating a reply for this session, re-attach
+            // immediately to the live broadcast stream!
+            if let Some(active_info) = data.active_generation {
+                attach_live.run(active_info);
+            }
+        }
+        Some(Err(error)) => {
+            load_error.set(Some(error));
+            character.set(None);
+            messages.set(Vec::new());
+        }
+        None => {}
+    });
+
+    // Created once under the component's stable owner so it survives when the
+    // Send button swaps to Stop the moment generation starts.
     let on_accepted = {
         let tracker = tracker.clone();
         Callback::new(move |_| {
-            // Acceptance belongs to the submitted session even when its
-            // controller has already unmounted during navigation.
             tracker.accept_submission(sid);
             if mounted.get_untracked() {
                 clear_revision.update(|revision| *revision += 1);
@@ -240,25 +381,48 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                     previous_user_id,
                 },
             );
+
+            // Render optimistic image previews immediately via data: URLs so
+            // attached images don't vanish until the server responds.
+            let optimistic_id = Uuid::new_v4();
+            let now = chrono::Utc::now();
+            let optimistic_attachments = images
+                .iter()
+                .map(|img| Attachment {
+                    id: Uuid::new_v4(),
+                    message_id: optimistic_id,
+                    content_type: img.content_type.clone(),
+                    file_path: format!("data:{};base64,{}", img.content_type, img.data),
+                    original_name: img.original_name.clone(),
+                    file_size: img.data.len() as u64 * 3 / 4,
+                    created_at: now,
+                })
+                .collect();
+
             messages.update(|items| {
                 items.push(Message {
-                    id: Uuid::new_v4(),
+                    id: optimistic_id,
                     session_id: sid,
                     role: MessageRole::User,
                     content: content.clone(),
-                    attachments: Vec::new(),
+                    attachments: optimistic_attachments,
                     model_used: None,
                     provider_id: None,
-                    created_at: chrono::Utc::now(),
+                    created_at: now,
                 })
             });
+            force_scroll_rev.update(|r| *r += 1);
 
             let toast_send = toast.clone();
             tracker.start(
                 sid,
-                false,
+                GenerationMeta {
+                    replacing_response: false,
+                    model: Some(model.clone()),
+                    provider_id: Some(provider_id),
+                },
                 Box::pin(stream_chat_reply(sid, content, images, provider_id, model)),
-                toast_send.clone(),
+                toast_send,
                 on_accepted,
                 on_generation_finish,
             );
@@ -281,9 +445,14 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                 return;
             };
             notice_dismissed.set(false);
+            force_scroll_rev.update(|r| *r += 1);
             tracker.start(
                 sid,
-                true,
+                GenerationMeta {
+                    replacing_response: true,
+                    model: Some(model.clone()),
+                    provider_id: Some(provider_id),
+                },
                 Box::pin(stream_regenerate(sid, provider_id, model)),
                 toast.clone(),
                 refresh_after_accept,
@@ -354,10 +523,6 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
         let mut list = messages.get();
         let active = active_for_session.get();
         if let Some(active_generation) = active.as_ref() {
-            // A regeneration removes the previous response the moment it starts,
-            // so the old bubble is immediately replaced by the loading/streaming
-            // one instead of both showing at once. The server deletes it too; if
-            // regeneration fails, refreshing history restores it.
             if active_generation.replacing_response {
                 while list
                     .last()
@@ -372,35 +537,62 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                 role: MessageRole::Assistant,
                 content: String::new(),
                 attachments: Vec::new(),
-                model_used: selected_model.get(),
-                provider_id: selected_provider.get(),
+                model_used: active_generation
+                    .model
+                    .clone()
+                    .or_else(|| selected_model.get()),
+                provider_id: active_generation
+                    .provider_id
+                    .or_else(|| selected_provider.get()),
                 created_at: chrono::Utc::now(),
             });
         }
         list
     });
 
-    let input_disabled = Signal::derive(move || selected_model.get().is_none() || loading.get());
+    let send_disabled = Signal::derive(move || selected_model.get().is_none() || loading.get());
+    let can_retry_regen = Signal::derive(move || {
+        messages.with(|list| list.last().is_some_and(|msg| msg.role == MessageRole::User))
+    });
 
     view! {
         <Show
             when=move || load_error.get().is_none()
             fallback=move || view! {
                 <div class="flex h-full flex-col items-center justify-center p-6 text-center">
-                    <div class="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a1.73 1.73 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+                    <div class="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-destructive/12 text-destructive">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a1.73 1.73 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
                     </div>
                     <h2 class="text-lg font-semibold">"Couldn't load this conversation"</h2>
                     <p class="mt-1.5 max-w-sm break-words text-sm text-muted-foreground">{move || load_error.get().unwrap_or_default()}</p>
-                    <div class="mt-6 flex flex-wrap justify-center gap-2">
-                        <button type="button" class="inline-flex h-11 items-center rounded-lg border border-input px-4 text-sm font-medium hover:bg-accent" on:click=move |_| session_res.refetch()>"Try again"</button>
-                        <leptos_router::components::A href="/characters" attr:class="inline-flex h-11 items-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground no-underline">"Start a new chat"</leptos_router::components::A>
+                    <div class="mt-6 flex flex-wrap justify-center gap-2.5">
+                        <button
+                            type="button"
+                            class="inline-flex h-10 items-center rounded-xl border border-input bg-card px-4 text-sm font-medium shadow-xs transition-colors hover:bg-accent"
+                            on:click=move |_| session_res.refetch()
+                        >
+                            "Try again"
+                        </button>
+                        <A
+                            href="/characters"
+                            attr:class="inline-flex h-10 items-center rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground shadow-sm no-underline hover:bg-primary/90"
+                        >
+                            "Start a new chat"
+                        </A>
                     </div>
                 </div>
             }
         >
-            <div class="flex h-full min-h-0 flex-col bg-muted/20">
-                <ChatHeader character=Signal::derive(move || character.get()) selected_provider=selected_provider selected_model=selected_model preferred_model=preferred_model />
+            <div class="flex h-full min-h-0 flex-col bg-background">
+                <ChatHeader
+                    character=Signal::derive(move || character.get())
+                    selected_provider=selected_provider
+                    selected_model=selected_model
+                    preferred_model=preferred_model
+                    is_generating=is_generating
+                    has_any_provider=has_any_provider
+                />
+
                 <MessageList
                     messages=display_messages
                     session_id=Signal::derive(move || Some(sid))
@@ -411,15 +603,39 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                     render_thinking=render_thinking
                     loading=loading
                     actions_disabled=is_generating
+                    force_scroll_rev=force_scroll_rev.into()
                     on_edit=edit_message
                     on_regenerate=regenerate
                 />
 
-                <Show when=move || history_error.get().is_some()>
-                    <div class="border-t border-destructive/30 bg-destructive/10 px-4 py-2 text-sm" role="alert">
+                // Helpful guidance when no providers are configured yet.
+                <Show when=move || has_any_provider.get() == Some(false)>
+                    <div class="border-t border-border bg-card/80 px-4 py-2.5 text-xs">
                         <div class="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2">
-                            <span>"Couldn't refresh conversation history."</span>
-                            <button type="button" class="min-h-9 rounded-md px-3 font-medium underline" on:click=move |_| on_generation_finish.run(sid)>"Retry"</button>
+                            <span class="text-muted-foreground">
+                                "No model provider configured yet. Add Ollama or an OpenAI-compatible API to start chatting."
+                            </span>
+                            <A
+                                href="/settings"
+                                attr:class="inline-flex h-8 shrink-0 items-center rounded-lg bg-primary px-3 font-medium text-primary-foreground no-underline hover:bg-primary/90"
+                            >
+                                "Add provider"
+                            </A>
+                        </div>
+                    </div>
+                </Show>
+
+                <Show when=move || history_error.get().is_some()>
+                    <div class="border-t border-destructive/30 bg-destructive/10 px-4 py-2 text-xs" role="alert">
+                        <div class="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2">
+                            <span class="font-medium text-destructive">"Couldn't refresh conversation history."</span>
+                            <button
+                                type="button"
+                                class="min-h-8 rounded-lg border border-destructive/30 bg-background px-3 font-medium text-foreground hover:bg-accent"
+                                on:click=move |_| reload_history.run(())
+                            >
+                                "Retry"
+                            </button>
                         </div>
                     </div>
                 </Show>
@@ -431,19 +647,46 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                         let message = if failed {
                             result.receipt.error.unwrap_or_else(|| "Generation failed.".to_string())
                         } else if stopped {
-                            if result.receipt.persisted { "Stopped. The partial response was saved.".to_string() } else { "Generation stopped.".to_string() }
+                            if result.receipt.persisted {
+                                "Generation stopped — partial response saved.".to_string()
+                            } else {
+                                "Generation stopped.".to_string()
+                            }
                         } else {
                             String::new()
                         };
                         view! {
                             <Show when=move || failed || stopped>
-                                <div class=format!("border-t px-4 py-2 text-sm {}", if failed { "border-destructive/30 bg-destructive/10" } else { "border-border bg-muted/40" }) role=move || if failed { "alert" } else { "status" }>
-                                    <div class="mx-auto flex max-w-3xl items-start gap-2">
-                                        <span class="min-w-0 flex-1 break-words py-2">{message.clone()}</span>
-                                        <Show when=move || failed>
-                                            <button type="button" class="min-h-11 shrink-0 rounded-md px-3 font-medium hover:bg-accent" on:click=move |_| start_regeneration.run(())>"Retry"</button>
+                                <div
+                                    class=format!(
+                                        "border-t px-4 py-2 text-xs {}",
+                                        if failed {
+                                            "border-destructive/30 bg-destructive/10 text-destructive"
+                                        } else {
+                                            "border-border bg-muted/50 text-muted-foreground"
+                                        }
+                                    )
+                                    role=move || if failed { "alert" } else { "status" }
+                                >
+                                    <div class="mx-auto flex max-w-3xl items-center gap-2">
+                                        <span class="min-w-0 flex-1 break-words py-1 font-medium">{message.clone()}</span>
+                                        <Show when=move || failed && can_retry_regen.get()>
+                                            <button
+                                                type="button"
+                                                class="min-h-8 shrink-0 rounded-lg border border-destructive/30 bg-background px-3 font-medium text-foreground transition-colors hover:bg-accent"
+                                                on:click=move |_| start_regeneration.run(())
+                                            >
+                                                "Retry"
+                                            </button>
                                         </Show>
-                                        <button type="button" class="min-h-11 shrink-0 rounded-md px-2" aria-label="Dismiss generation status" on:click=move |_| notice_dismissed.set(true)>"✕"</button>
+                                        <button
+                                            type="button"
+                                            class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                                            aria-label="Dismiss generation status"
+                                            on:click=move |_| notice_dismissed.set(true)
+                                        >
+                                            "✕"
+                                        </button>
                                     </div>
                                 </div>
                             </Show>
@@ -456,7 +699,8 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                     on_send=send_message
                     on_stop=stop_generation
                     is_streaming=is_generating
-                    disabled=input_disabled
+                    is_stopping=is_stopping
+                    send_disabled=send_disabled
                     clear_revision=clear_revision.into()
                 />
             </div>

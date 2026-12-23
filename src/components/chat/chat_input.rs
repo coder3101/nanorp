@@ -25,7 +25,11 @@ pub fn ChatInput(
     on_send: Callback<(String, Vec<ImageUpload>)>,
     #[prop(optional)] on_stop: Option<Callback<()>>,
     #[prop(optional)] is_streaming: Signal<bool>,
-    #[prop(optional)] disabled: Signal<bool>,
+    #[prop(optional)] is_stopping: Signal<bool>,
+    /// True when sending is blocked (e.g. session loading or no model selected).
+    /// Typing remains enabled so the user can compose while models load.
+    #[prop(optional)]
+    send_disabled: Signal<bool>,
     /// Incremented only after the server has accepted/persisted this draft.
     #[prop(optional)]
     clear_revision: Signal<u64>,
@@ -47,8 +51,10 @@ pub fn ChatInput(
             })
             .collect::<Vec<_>>(),
     );
+    let dragging = RwSignal::new(false);
     let textarea_ref = NodeRef::<html::Textarea>::new();
     let file_input_ref = NodeRef::<html::Input>::new();
+
     #[cfg(not(feature = "hydrate"))]
     let coarse_pointer = StoredValue::new(false);
     #[cfg(feature = "hydrate")]
@@ -60,7 +66,7 @@ pub fn ChatInput(
     );
 
     let can_send = Signal::derive(move || {
-        if is_streaming.get() || disabled.get() {
+        if is_streaming.get() || send_disabled.get() {
             return false;
         }
         let has_text = !message.get().trim().is_empty();
@@ -68,10 +74,7 @@ pub fn ChatInput(
         has_text || has_images
     });
 
-    // Drafts, including newly selected images, belong to this conversation.
-    // They follow a remount of the same chat but never leak into another one.
-    // Content and images are saved by separate effects so that typing never
-    // re-clones the (potentially multi-MB) attached image base64 on every key.
+    // Separate effects keep typing from cloning attached base64 images.
     let content_tracker = tracker.clone();
     Effect::new(move |_| {
         content_tracker.set_draft_content(session_id, message.get());
@@ -90,9 +93,6 @@ pub fn ChatInput(
         image_tracker.set_draft_images(session_id, images);
     });
 
-    // A send is cleared only after acknowledgement, not optimistically. The
-    // explicit revision also coalesces a stream acknowledgement and history
-    // reconciliation into one harmless clear operation.
     let last_clear_revision = StoredValue::new(clear_revision.get_untracked());
     Effect::new(move |_| {
         let revision = clear_revision.get();
@@ -114,8 +114,7 @@ pub fn ChatInput(
         pending_images.update(|imgs| imgs.retain(|img| img.id != id));
     };
 
-    // Restored drafts should open at their content height, not as a one-line
-    // field with hidden text.
+    // Restored drafts should open at their content height.
     Effect::new(move |_| {
         if let Some(textarea) = textarea_ref.get() {
             if !message.get_untracked().is_empty() {
@@ -169,6 +168,29 @@ pub fn ChatInput(
         let _ = &toast_for_paste;
     };
 
+    let toast_for_drop = toast.clone();
+    let handle_drop = move |ev: leptos::web_sys::DragEvent| {
+        ev.prevent_default();
+        dragging.set(false);
+        #[cfg(feature = "hydrate")]
+        {
+            if is_streaming.get_untracked() {
+                return;
+            }
+            if let Some(dt) = ev.data_transfer() {
+                if let Some(files) = dt.files() {
+                    for i in 0..files.length() {
+                        if let Some(file) = files.get(i) {
+                            process_file(file, &pending_images, &toast_for_drop);
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = &toast_for_drop;
+    };
+
     let send_message = move || {
         if !can_send.get() {
             return;
@@ -183,8 +205,6 @@ pub fn ChatInput(
                 original_name: pi.original_name,
             })
             .collect();
-        // Keep the draft and image previews visible until the server confirms
-        // that the user turn is persisted. Failures can then be retried intact.
         on_send.run((text, imgs));
     };
 
@@ -194,9 +214,6 @@ pub fn ChatInput(
         if !is_enter || ev.shift_key() || composing {
             return;
         }
-        // Desktop keeps the familiar Enter-to-send behavior. On touch/software
-        // keyboards Enter creates a newline; the explicit Send button and
-        // Ctrl/Cmd+Enter remain available for submission.
         let modified_send = ev.ctrl_key() || ev.meta_key();
         if modified_send || (!coarse_pointer.get_value() && !ev.alt_key()) {
             ev.prevent_default();
@@ -205,17 +222,27 @@ pub fn ChatInput(
     };
 
     let stop_generation = move || {
+        if is_stopping.get_untracked() {
+            return;
+        }
         if let Some(cb) = on_stop {
             cb.run(());
         }
     };
 
     view! {
-        <div class="sticky bottom-0 border-t border-border bg-background/95 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur \
-                    supports-[backdrop-filter]:bg-background/60 sm:px-4">
+        <div
+            class="sticky bottom-0 z-20 shrink-0 border-t border-border/80 bg-background/90 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5 backdrop-blur-md sm:px-4 sm:pt-3"
+            on:dragover=move |ev| {
+                ev.prevent_default();
+                dragging.set(true);
+            }
+            on:dragleave=move |_| dragging.set(false)
+            on:drop=handle_drop
+        >
             <div class="mx-auto max-w-3xl">
                 <Show when=move || !pending_images.get().is_empty()>
-                    <div class="mb-2 flex gap-2 overflow-x-auto pb-1">
+                    <div class="mb-2.5 flex gap-2 overflow-x-auto pb-1 pt-1.5">
                         <For
                             each=move || pending_images.get()
                             key=|img| img.id
@@ -224,18 +251,20 @@ pub fn ChatInput(
                             <div class="group relative shrink-0">
                                 <img
                                     src=format!("data:{};base64,{}", img.content_type, img.data)
-                                    class="h-20 w-20 rounded-lg border border-border object-cover"
+                                    alt="Pending image attachment"
+                                    class="h-18 w-18 rounded-xl border border-border object-cover shadow-xs"
                                 />
                                 <button
-                                    class="absolute -right-2 -top-2 flex h-8 w-8 items-center justify-center \
-                                           rounded-full bg-destructive text-sm text-destructive-foreground shadow \
-                                           transition-opacity sm:h-6 sm:w-6"
+                                    type="button"
+                                    class="absolute -right-1.5 -top-1.5 flex h-6 w-6 items-center justify-center \
+                                           rounded-full bg-destructive text-xs text-destructive-foreground shadow-sm \
+                                           transition-transform hover:scale-105"
                                     aria-label="Remove image"
                                     on:click=move |_| remove_image(img.id)
                                 >
                                     "✕"
                                 </button>
-                                <span class="absolute bottom-1 left-1 rounded bg-black/60 px-1 text-[10px] text-white">
+                                <span class="absolute bottom-1 left-1 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-xs">
                                     {format_file_size(img.file_size)}
                                 </span>
                             </div>
@@ -243,9 +272,16 @@ pub fn ChatInput(
                     </div>
                 </Show>
 
-                // Unified input pill.
-                <div class="flex items-end gap-1.5 rounded-2xl border border-input bg-background p-1.5 shadow-sm \
-                            transition-colors focus-within:ring-2 focus-within:ring-ring">
+                // Unified composer pill with drag-drop visual state.
+                <div class=move || format!(
+                    "flex items-end gap-1.5 rounded-2xl border bg-card p-1.5 shadow-sm transition-all \
+                     focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25 {}",
+                    if dragging.get() {
+                        "border-primary border-dashed bg-primary/5 ring-2 ring-primary/25"
+                    } else {
+                        "border-input"
+                    }
+                )>
                     <input
                         type="file"
                         accept="image/png,image/jpeg,image/webp,image/gif,.heic,.heif"
@@ -255,10 +291,11 @@ pub fn ChatInput(
                         on:change=handle_file_select
                     />
                     <button
-                        class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl \
+                        type="button"
+                        class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl \
                                text-muted-foreground transition-colors hover:bg-accent hover:text-foreground \
-                               disabled:opacity-50"
-                        title="Attach image"
+                               disabled:opacity-45 pointer-coarse:h-11 pointer-coarse:w-11"
+                        title="Attach image (or drag & drop / paste)"
                         aria-label="Attach image"
                         disabled=move || is_streaming.get()
                         on:click=move |_| {
@@ -269,16 +306,22 @@ pub fn ChatInput(
                     >
                         <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
                              fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                             stroke-linejoin="round">
+                             stroke-linejoin="round" aria-hidden="true">
                             <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
                         </svg>
                     </button>
 
                     <textarea
-                        class="max-h-[35dvh] min-h-[40px] flex-1 resize-none overflow-y-auto border-0 bg-transparent px-1 py-2 \
-                               text-base leading-relaxed placeholder:text-muted-foreground sm:max-h-[160px] sm:text-sm \
-                               focus:outline-none focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-                        placeholder=move || if disabled.get() { "Select a model to start chatting..." } else { "Type a message..." }
+                        class="max-h-[32dvh] min-h-[40px] flex-1 resize-none overflow-y-auto scroll-area border-0 bg-transparent px-1.5 py-2 \
+                               text-base leading-relaxed placeholder:text-muted-foreground/75 sm:max-h-[180px] sm:text-sm \
+                               focus:outline-none focus-visible:outline-none"
+                        placeholder=move || if dragging.get() {
+                            "Drop images to attach…"
+                        } else if send_disabled.get() {
+                            "Type a message… (pick a model above to send)"
+                        } else {
+                            "Message…"
+                        }
                         aria-label="Message"
                         rows="1"
                         node_ref=textarea_ref
@@ -286,33 +329,36 @@ pub fn ChatInput(
                         on:input=move |ev| {
                             let target = ev.target().unwrap();
                             let input = target.unchecked_into::<leptos::web_sys::HtmlTextAreaElement>();
-                            message.set(input.value());
+                            let val = input.value();
+                            message.set(val.clone());
                             let el: &leptos::web_sys::HtmlElement = input.as_ref();
                             let style = el.style();
                             let _ = style.set_property("height", "auto");
-                            let _ = style.set_property("height", &format!("{}px", input.scroll_height()));
+                            if !val.is_empty() {
+                                let _ = style.set_property("height", &format!("{}px", input.scroll_height()));
+                            }
                         }
                         on:keydown=handle_keydown
                         on:paste=handle_paste
-                        // Keep drafting the next message available during generation.
-                        disabled=move || disabled.get()
                     />
 
                     <Show
                         when=move || is_streaming.get()
                         fallback=move || view! {
                             <button
-                                class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl \
-                                       bg-primary text-primary-foreground shadow transition-all \
-                                       hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
-                                title="Send"
+                                type="button"
+                                class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl \
+                                       bg-primary text-primary-foreground shadow-sm transition-all active:scale-95 \
+                                       hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-35 \
+                                       pointer-coarse:h-11 pointer-coarse:w-11"
+                                title="Send message"
                                 aria-label="Send message"
                                 disabled=move || !can_send.get()
                                 on:click=move |_| send_message()
                             >
                                 <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
-                                     fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                                     stroke-linejoin="round">
+                                     fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"
+                                     stroke-linejoin="round" aria-hidden="true">
                                     <path d="m5 12 7-7 7 7"/>
                                     <path d="M12 19V5"/>
                                 </svg>
@@ -320,28 +366,41 @@ pub fn ChatInput(
                         }
                     >
                         <button
-                            class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl \
-                                   bg-destructive text-destructive-foreground shadow transition-colors \
-                                   hover:bg-destructive/90"
-                            title="Stop generating"
+                            type="button"
+                            class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl \
+                                   bg-destructive text-destructive-foreground shadow-sm transition-all active:scale-95 \
+                                   hover:bg-destructive/90 disabled:opacity-65 pointer-coarse:h-11 pointer-coarse:w-11"
+                            title=move || if is_stopping.get() { "Stopping…" } else { "Stop generating" }
                             aria-label="Stop generating"
+                            disabled=move || is_stopping.get()
                             on:click=move |_| stop_generation()
                         >
-                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
-                                 fill="currentColor" stroke="none">
-                                <rect x="6" y="6" width="12" height="12" rx="2"/>
-                            </svg>
+                            <Show
+                                when=move || is_stopping.get()
+                                fallback=|| view! {
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
+                                         fill="currentColor" stroke="none" aria-hidden="true">
+                                        <rect x="6" y="6" width="12" height="12" rx="2.5"/>
+                                    </svg>
+                                }
+                            >
+                                <svg class="h-4 w-4 animate-spin" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                                    <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
+                                </svg>
+                            </Show>
                         </button>
                     </Show>
                 </div>
+
+                <p class="mt-1.5 hidden text-center text-[11px] text-muted-foreground/70 sm:block">
+                    "Enter to send · Shift+Enter for new line · Paste or drop images to attach"
+                </p>
             </div>
         </div>
     }
 }
 
 #[cfg(feature = "hydrate")]
-/// Returns `true` if the MIME type is HEIF/HEIC (iPhone camera format) and
-/// needs conversion to JPEG before upload.
 fn needs_heif_conversion(content_type: &str) -> bool {
     matches!(
         content_type,
@@ -357,8 +416,6 @@ fn process_file(
 ) {
     let content_type = file.type_();
 
-    // Some browsers report an empty MIME type for HEIC files; detect by
-    // extension in that case.
     let is_heif_by_ext = {
         let lower = file.name().to_lowercase();
         lower.ends_with(".heic") || lower.ends_with(".heif")
@@ -393,9 +450,6 @@ fn process_file(
     }
 
     if is_heif {
-        // Convert HEIF/HEIC → JPEG via Canvas. Safari natively decodes HEIC;
-        // other browsers may not, in which case the image load will fail and
-        // the user will see an error toast.
         convert_heif_to_jpeg(file, pending_images, toast);
     } else {
         read_file_directly(file, content_type, pending_images, toast);
@@ -451,7 +505,7 @@ fn read_file_directly(
                 toast_for_load.error(format!("\"{name_for_load}\" contains no image data"));
                 return;
             }
-            pending.update(|imgs| {
+            let _ = pending.try_update(|imgs| {
                 if within_combined_limits(imgs, size, 1) {
                     imgs.push(PendingImage {
                         id: Uuid::new_v4(),
@@ -488,10 +542,11 @@ fn convert_heif_to_jpeg(
     let toast = toast.clone();
     let name = file.name();
 
-    // Create an object URL for the file so the browser's native image decoder
-    // can handle it (Safari decodes HEIC natively).
     let blob: &web_sys::Blob = file.as_ref();
-    let obj_url = web_sys::Url::create_object_url_with_blob(blob).unwrap();
+    let Ok(obj_url) = web_sys::Url::create_object_url_with_blob(blob) else {
+        toast.error("Couldn't read HEIC image");
+        return;
+    };
 
     let document = leptos::prelude::document();
     let img: web_sys::HtmlImageElement = document.create_element("img").unwrap().unchecked_into();
@@ -500,13 +555,12 @@ fn convert_heif_to_jpeg(
     let name_for_err = name.clone();
     let toast_for_err = toast.clone();
 
-    // On error — the browser can't decode this HEIC file.
     let onerror = leptos::wasm_bindgen::prelude::Closure::wrap(Box::new(
         move |_: leptos::web_sys::Event| {
             let _ = web_sys::Url::revoke_object_url(&obj_url_for_cleanup);
             toast_for_err.warning(format!(
-            "Could not decode \"{name_for_err}\". Your browser may not support HEIC — try converting to JPEG first."
-        ));
+                "Could not decode \"{name_for_err}\". Your browser may not support HEIC — try converting to JPEG first."
+            ));
         },
     ) as Box<dyn FnMut(_)>);
 
@@ -518,8 +572,6 @@ fn convert_heif_to_jpeg(
             let width = img_clone.natural_width();
             let height = img_clone.natural_height();
 
-            // Downscale very large images (e.g. 12MP iPhone photos) to max
-            // 2048px on the longest side to keep payload reasonable.
             let max_dim: u32 = 2048;
             let (out_w, out_h) = if width > max_dim || height > max_dim {
                 let scale = max_dim as f64 / width.max(height) as f64;
@@ -539,26 +591,24 @@ fn convert_heif_to_jpeg(
 
             let ctx: web_sys::CanvasRenderingContext2d =
                 canvas.get_context("2d").unwrap().unwrap().unchecked_into();
-            ctx.draw_image_with_html_image_element_and_dw_and_dh(
+            let _ = ctx.draw_image_with_html_image_element_and_dw_and_dh(
                 &img_clone,
                 0.0,
                 0.0,
                 out_w as f64,
                 out_h as f64,
-            )
-            .unwrap();
+            );
 
-            // Export as JPEG with quality 0.85
             let quality = leptos::wasm_bindgen::JsValue::from_f64(0.85);
             let data_url = canvas
                 .to_data_url_with_type_and_encoder_options("image/jpeg", &quality)
                 .unwrap_or_default();
             let base64 = data_url.split(',').nth(1).unwrap_or("").to_string();
-            let byte_len = base64.len() * 3 / 4; // approximate decoded size
+            let byte_len = base64.len() * 3 / 4;
 
             let _ = web_sys::Url::revoke_object_url(&obj_url_for_load);
 
-            pending.update(|imgs| {
+            let _ = pending.try_update(|imgs| {
                 if within_combined_limits(imgs, byte_len as u64, 1) {
                     imgs.push(PendingImage {
                         id: Uuid::new_v4(),
