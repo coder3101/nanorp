@@ -474,6 +474,11 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
             });
             force_scroll_rev.update(|r| *r += 1);
 
+            // Empty the composer as soon as the user sends, rather than waiting
+            // for the server/provider to accept and begin the reply; the
+            // optimistic bubble above already shows the submitted text.
+            clear_revision.update(|revision| *revision += 1);
+
             let toast_send = toast.clone();
             tracker.start(
                 sid,
