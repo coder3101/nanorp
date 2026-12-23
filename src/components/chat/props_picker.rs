@@ -32,14 +32,14 @@ pub fn PropsPicker(session_id: Uuid, enabled_prop_ids: RwSignal<Vec<Uuid>>) -> i
             leptos::task::spawn_local(async move {
                 match set_session_props(session_id, next_ids).await {
                     Ok(saved) => {
-                        enabled_prop_ids.set(saved);
+                        let _ = enabled_prop_ids.try_set(saved);
                     }
                     Err(e) => {
-                        enabled_prop_ids.set(prev);
+                        let _ = enabled_prop_ids.try_set(prev);
                         toast.error(format!("Couldn't update Props: {e}"));
                     }
                 }
-                saving.set(false);
+                let _ = saving.try_set(false);
             });
         })
     };

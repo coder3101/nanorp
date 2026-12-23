@@ -80,7 +80,7 @@ impl ToastContext {
     }
 
     fn dismiss(&self, id: u64) {
-        self.toasts.update(|t| t.retain(|toast| toast.id != id));
+        let _ = self.toasts.try_update(|t| t.retain(|toast| toast.id != id));
     }
 }
 

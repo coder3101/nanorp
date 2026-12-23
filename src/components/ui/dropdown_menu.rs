@@ -177,9 +177,10 @@ pub fn DropdownMenuContent(
     {
         let reposition = move || {
             if open.try_get_untracked().unwrap_or(false) {
-                if let (Some(trigger), Some(menu)) =
-                    (trigger_ref.get_untracked(), content_ref.get_untracked())
-                {
+                if let (Some(trigger), Some(menu)) = (
+                    trigger_ref.try_get_untracked().flatten(),
+                    content_ref.try_get_untracked().flatten(),
+                ) {
                     position_menu(&trigger, &menu, align);
                     let _ = positioned.try_set(true);
                 }
@@ -196,7 +197,7 @@ pub fn DropdownMenuContent(
             let _ = content_ref.get();
             request_animation_frame(move || {
                 reposition();
-                if let Some(el) = content_ref.get_untracked() {
+                if let Some(el) = content_ref.try_get_untracked().flatten() {
                     focus_menu_item(&el, ItemFocus::First);
                 }
             });
@@ -216,7 +217,9 @@ pub fn DropdownMenuContent(
                     if !open.try_get_untracked().unwrap_or(false) {
                         return;
                     }
-                    if let (Some(menu), Some(target)) = (content_ref.get_untracked(), ev.target()) {
+                    if let (Some(menu), Some(target)) =
+                        (content_ref.try_get_untracked().flatten(), ev.target())
+                    {
                         if let Some(node) = target.dyn_ref::<web_sys::Node>() {
                             if menu.contains(Some(node)) {
                                 return;
@@ -442,10 +445,12 @@ pub fn DropdownMenuItem(
     let select = move || {
         if !disabled.get().unwrap_or(false) {
             if let Some(cb) = on_select {
-                cb.run(());
+                cb.try_run(());
             }
-            open.set(false);
-            if let Some(trigger) = ctx.trigger_ref.get_untracked() {
+            // The callback may have triggered navigation (e.g. "Manage providers"),
+            // disposing this dropdown's reactive owner before returning.
+            let _ = open.try_set(false);
+            if let Some(Some(trigger)) = ctx.trigger_ref.try_get_untracked() {
                 let _ = trigger.focus();
             }
         }

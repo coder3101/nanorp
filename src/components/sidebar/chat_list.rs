@@ -284,22 +284,26 @@ fn ChatRow(
         let toast = toast_for_rename.clone();
         leptos::task::spawn_local(async move {
             let result = rename_chat_session(session_id, requested).await;
-            pending.set(None);
+            let _ = pending.try_set(None);
             match result {
                 Ok(session) => {
-                    title.set(
-                        session
-                            .title
-                            .filter(|value| !value.trim().is_empty())
-                            .unwrap_or_else(|| title.get_untracked()),
-                    );
-                    rename_open.set(false);
+                    if let Some(prev) = title.try_get_untracked() {
+                        let _ = title.try_set(
+                            session
+                                .title
+                                .filter(|value| !value.trim().is_empty())
+                                .unwrap_or(prev),
+                        );
+                    }
+                    let _ = rename_open.try_set(false);
                     if let Some(callback) = on_renamed {
-                        callback.run(());
+                        callback.try_run(());
                     }
                     toast.success("Conversation renamed");
                 }
-                Err(error) => action_error.set(Some(error.to_string())),
+                Err(error) => {
+                    let _ = action_error.try_set(Some(error.to_string()));
+                }
             }
         });
     });
@@ -317,7 +321,7 @@ fn ChatRow(
         let toast = toast_for_export.clone();
         leptos::task::spawn_local(async move {
             let result = export_chat_session(session_id, format).await;
-            pending.set(None);
+            let _ = pending.try_set(None);
             match result {
                 Ok(file) => match download_export(file) {
                     Ok(()) => toast.success("Conversation exported"),
@@ -339,7 +343,7 @@ fn ChatRow(
             "Delete",
             move || {
                 if let Some(cb) = on_delete {
-                    cb.run(session_id);
+                    cb.try_run(session_id);
                 }
             },
         );

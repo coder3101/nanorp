@@ -256,12 +256,12 @@ pub fn PropsPage() -> impl IntoView {
                     .await
                     .map(|_| "Prop created"),
                 };
-                saving.set(false);
+                let _ = saving.try_set(false);
                 match res {
                     Ok(msg) => {
-                        dirty.set(false);
-                        editor_open.set(false);
-                        refresh.update(|n| *n += 1);
+                        let _ = dirty.try_set(false);
+                        let _ = editor_open.try_set(false);
+                        let _ = refresh.try_update(|n| *n += 1);
                         toast.success(msg);
                     }
                     Err(e) => toast.error(e.to_string()),
@@ -277,7 +277,7 @@ pub fn PropsPage() -> impl IntoView {
             leptos::task::spawn_local(async move {
                 match duplicate_prop(id).await {
                     Ok(copy) => {
-                        refresh.update(|n| *n += 1);
+                        let _ = refresh.try_update(|n| *n += 1);
                         toast.success(format!("Duplicated as \"{}\"", copy.name));
                     }
                     Err(e) => toast.error(format!("Duplicate failed: {e}")),
@@ -303,7 +303,7 @@ pub fn PropsPage() -> impl IntoView {
                     leptos::task::spawn_local(async move {
                         match delete_prop(id).await {
                             Ok(()) => {
-                                refresh.update(|n| *n += 1);
+                                let _ = refresh.try_update(|n| *n += 1);
                                 toast.success(format!("Deleted \"{name}\""));
                             }
                             Err(e) => toast.error(format!("Delete failed: {e}")),
@@ -361,13 +361,13 @@ pub fn PropsPage() -> impl IntoView {
             leptos::task::spawn_local(async move {
                 match generate_prop(idea, provider_id, model).await {
                     Ok(draft) => {
-                        generating.set(false);
-                        gen_open.set(false);
-                        gen_prompt.set(String::new());
-                        open_draft.run(draft);
+                        let _ = generating.try_set(false);
+                        let _ = gen_open.try_set(false);
+                        let _ = gen_prompt.try_set(String::new());
+                        open_draft.try_run(draft);
                     }
                     Err(e) => {
-                        generating.set(false);
+                        let _ = generating.try_set(false);
                         toast.error(e.to_string());
                     }
                 }
@@ -514,7 +514,9 @@ pub fn PropsPage() -> impl IntoView {
                                             let onload = leptos::wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
                                                 if let Some(text) = r.result().ok().and_then(|v| v.as_string()) {
                                                     match serde_json::from_str::<PropDraft>(&text) {
-                                                        Ok(draft) => open_draft.run(draft),
+                                                        Ok(draft) => {
+                                                            open_draft.try_run(draft);
+                                                        }
                                                         Err(e) => toast.error(format!("Invalid prop JSON: {e}")),
                                                     }
                                                 }

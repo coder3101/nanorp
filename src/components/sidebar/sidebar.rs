@@ -27,6 +27,7 @@ pub fn Sidebar(
 ) -> impl IntoView {
     let toast = use_toast();
     let generation = use_generation_tracker();
+    let navigate = leptos_router::hooks::use_navigate();
 
     // The pages loaded so far, newest first.
     let chats = RwSignal::new(Vec::<ChatSummary>::new());
@@ -41,29 +42,32 @@ pub fn Sidebar(
     let refetch = RwSignal::new(0u32);
 
     let fetch = move |offset: u32, limit: u32, replace: bool| {
-        let id = request_id.get_value() + 1;
-        request_id.set_value(id);
-        loading.set(true);
+        let Some(prev_id) = request_id.try_get_value() else {
+            return;
+        };
+        let id = prev_id + 1;
+        let _ = request_id.try_set_value(id);
+        let _ = loading.try_set(true);
 
-        let search = applied_query.get_untracked();
+        let search = applied_query.try_get_untracked().unwrap_or_default();
         let search = (!search.is_empty()).then_some(search);
 
         leptos::task::spawn_local(async move {
             let result = list_chat_sessions(None, search, limit, offset).await;
-            if request_id.get_value() != id {
+            if request_id.try_get_value() != Some(id) {
                 return;
             }
-            loading.set(false);
+            let _ = loading.try_set(false);
             match result {
                 Ok(page) => {
-                    load_error.set(None);
-                    has_more.set(page.len() as u32 == limit);
+                    let _ = load_error.try_set(None);
+                    let _ = has_more.try_set(page.len() as u32 == limit);
                     if replace {
-                        next_offset.set_value(page.len() as u32);
-                        chats.set(page);
+                        let _ = next_offset.try_set_value(page.len() as u32);
+                        let _ = chats.try_set(page);
                     } else {
-                        next_offset.update_value(|o| *o += page.len() as u32);
-                        chats.update(|list| {
+                        let _ = next_offset.try_update_value(|o| *o += page.len() as u32);
+                        let _ = chats.try_update(|list| {
                             for chat in page {
                                 if !list.iter().any(|c| c.session_id == chat.session_id) {
                                     list.push(chat);
@@ -72,7 +76,9 @@ pub fn Sidebar(
                         });
                     }
                 }
-                Err(e) => load_error.set(Some(e.to_string())),
+                Err(e) => {
+                    let _ = load_error.try_set(Some(e.to_string()));
+                }
             }
         });
     };
@@ -117,7 +123,9 @@ pub fn Sidebar(
         debounce.set_value(
             leptos::leptos_dom::helpers::set_timeout_with_handle(
                 move || {
-                    let _ = applied_query.try_set(query.get_untracked().trim().to_string());
+                    if let Some(val) = query.try_get_untracked() {
+                        let _ = applied_query.try_set(val.trim().to_string());
+                    }
                 },
                 std::time::Duration::from_millis(SEARCH_DEBOUNCE_MS),
             )
@@ -158,23 +166,23 @@ pub fn Sidebar(
 
     let deleting_id = RwSignal::new(None::<Uuid>);
     let on_delete = Callback::new(move |session_id: Uuid| {
-        if deleting_id.get_untracked().is_some() {
+        if deleting_id.try_get_untracked().flatten().is_some() {
             return;
         }
-        deleting_id.set(Some(session_id));
+        let _ = deleting_id.try_set(Some(session_id));
         let toast = toast.clone();
+        let navigate = navigate.clone();
         leptos::task::spawn_local(async move {
             let result = delete_chat_session(session_id).await;
-            deleting_id.set(None);
+            let _ = deleting_id.try_set(None);
             match result {
                 Ok(()) => {
                     toast.success("Conversation deleted");
-                    if current_session_id.get_untracked() == Some(session_id) {
-                        notify.run(());
-                        let navigate = leptos_router::hooks::use_navigate();
+                    if current_session_id.try_get_untracked().flatten() == Some(session_id) {
+                        notify.try_run(());
                         navigate("/characters", Default::default());
                     }
-                    refetch.update(|v| *v += 1);
+                    let _ = refetch.try_update(|v| *v += 1);
                 }
                 Err(e) => toast.error(format!("Delete failed: {e}")),
             }

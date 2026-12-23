@@ -62,8 +62,12 @@ fn ModalPanel(
     let overlay = OverlayGuard::new();
 
     let request_close = move || match on_close {
-        Some(callback) => callback.run(()),
-        None => open.set(false),
+        Some(callback) => {
+            let _ = callback.try_run(());
+        }
+        None => {
+            let _ = open.try_set(false);
+        }
     };
 
     // This is a fallback for focus briefly being outside the panel. Normal
