@@ -170,6 +170,7 @@ pub async fn stream_chat_reply(
                 role: MessageRole::User,
                 content,
                 image_attachments: images,
+                prop_calls: Vec::new(),
                 model_used: None,
                 provider_id: None,
             })
@@ -315,17 +316,20 @@ async fn stream_reply(
     provider_id: Uuid,
     model: String,
 ) -> Result<TextStream, ServerFnError> {
-    use crate::models::message::{MessageRole, NewMessage};
+    use crate::models::message::{LlmMessage, MessageRole, NewMessage};
+    use crate::models::prop::{looks_like_tools_unsupported, LlmToolCall, PropCall};
     use crate::providers::registry::build_provider;
     use crate::providers::traits::StreamEvent;
     use crate::services::character_service::CharacterService;
     use crate::services::chat_service::ChatService;
+    use crate::services::prop_service::{execute_prop_call, PropService};
     use crate::services::provider_service::ProviderService;
     use crate::services::settings_service::SettingsService;
     use futures::StreamExt;
 
-    // Gather prompt + provider config + sampling params on the blocking pool.
-    let (prompt, provider, sampling) = {
+    // Gather prompt + provider config + sampling params + enabled session Props
+    // on the blocking pool.
+    let (mut prompt, provider, sampling, enabled_props) = {
         let db = db.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             let chat = ChatService::new(db.clone());
@@ -342,15 +346,32 @@ async fn stream_reply(
                 &settings.user_name,
                 &settings.default_system_prompt,
             )?;
-            let provider = ProviderService::new(db)
+            let provider = ProviderService::new(db.clone())
                 .get(provider_id)?
                 .ok_or_else(|| anyhow::anyhow!("Provider not found"))?;
-            Ok((prompt, provider, settings.sampling()))
+            let enabled_props = PropService::new(db).list_session_props(session_id)?;
+            Ok((prompt, provider, settings.sampling(), enabled_props))
         })
         .await
         .map_err(|e| ServerFnError::new(format!("Task failed: {e}")))?
         .map_err(|e| ServerFnError::new(format!("Failed to prepare chat: {e}")))?
     };
+
+    let tool_defs: Vec<_> = enabled_props.iter().map(|p| p.to_tool_def()).collect();
+    if !enabled_props.is_empty() {
+        if let Some(sys) = prompt.first_mut().filter(|m| m.role == MessageRole::System) {
+            let names: Vec<&str> = enabled_props.iter().map(|p| p.slug.as_str()).collect();
+            sys.content.push_str(&format!(
+                "\n\n## Interactive Visual Props\n\
+                 You have optional visual Props enabled for this conversation ({}). \
+                 Invoke them via native tool calls only when they genuinely heighten immersion \
+                 (scene shifts, uncertain dice checks, meaningful status changes, key documents/items, \
+                 or branching choices) — don't spam them on trivial replies. Always write vivid \
+                 in-character narration to accompany or follow any Prop call.",
+                names.join(", ")
+            ));
+        }
+    }
 
     let llm = build_provider(&provider);
 
@@ -372,16 +393,21 @@ async fn stream_reply(
     // the reply so it is never lost from history.
     tokio::spawn(async move {
         use crate::models::message::{
-            GenerationOutcome, GenerationReceipt, GENERATION_TERMINAL_PREFIX,
+            GenerationOutcome, GenerationReceipt, GENERATION_PROP_PREFIX, GENERATION_PROP_SUFFIX,
+            GENERATION_TERMINAL_PREFIX,
         };
+
+        const MAX_TOOL_ROUNDS: usize = 4;
 
         // Deregisters this generation when the task ends, whether it completes
         // naturally, is cancelled, or is replaced by a newer generation.
         let _finish_guard =
             crate::services::generation::FinishGuard::new(session_id, generation_id);
         let mut accumulated = String::new();
+        let mut executed_prop_calls: Vec<PropCall> = Vec::new();
         let mut outcome = GenerationOutcome::Completed;
         let mut error: Option<String> = None;
+        let mut tools_unsupported = false;
         let mut in_reasoning = false;
 
         // Only legitimate assistant text is forwarded and accumulated here.
@@ -394,73 +420,162 @@ async fn stream_reply(
             }};
         }
 
-        let connected = tokio::select! {
-            biased;
-            _ = cancel_rx.changed() => {
-                outcome = GenerationOutcome::Stopped;
-                None
-            },
-            result = llm.stream_chat(prompt, &model, &sampling) => Some(result),
-        };
-        let token_stream = match connected {
-            None => None,
-            Some(Ok(stream)) => Some(stream),
-            Some(Err(e)) => {
-                tracing::error!("provider connection error (session {session_id}): {e}");
-                outcome = GenerationOutcome::Failed;
-                error = Some(format!("Could not connect to the provider: {e}"));
-                None
-            }
-        };
+        for round in 0..=MAX_TOOL_ROUNDS {
+            let round_tools = if round == MAX_TOOL_ROUNDS {
+                &[][..]
+            } else {
+                &tool_defs[..]
+            };
 
-        if let Some(mut token_stream) = token_stream {
-            loop {
-                let next = tokio::select! {
-                    biased;
-                    _ = cancel_rx.changed() => None,
-                    ev = token_stream.next() => Some(ev),
-                };
-
-                let Some(ev) = next else {
-                    tracing::info!("generation cancelled (session {session_id})");
+            let connected = tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => {
                     outcome = GenerationOutcome::Stopped;
+                    None
+                },
+                result = llm.stream_chat(prompt.clone(), &model, &sampling, round_tools) => Some(result),
+            };
+            let token_stream = match connected {
+                None => break,
+                Some(Ok(stream)) => stream,
+                Some(Err(e)) => {
+                    let msg = e.to_string();
+                    tracing::error!("provider connection error (session {session_id}): {msg}");
+                    outcome = GenerationOutcome::Failed;
+                    if !round_tools.is_empty() && looks_like_tools_unsupported(&msg) {
+                        tools_unsupported = true;
+                        error = Some(format!(
+                            "The model `{model}` doesn't support native tool calling for Props."
+                        ));
+                    } else {
+                        error = Some(format!("Could not connect to the provider: {msg}"));
+                    }
                     break;
-                };
-                let Some(ev) = ev else { break };
+                }
+            };
 
-                match ev {
-                    Ok(StreamEvent::Reasoning(chunk)) => {
-                        if !in_reasoning {
-                            in_reasoning = true;
-                            // Wrap reasoning in `<think>` tags, which the UI
-                            // parses into the collapsible "Reasoning" panel.
-                            forward!("<think>".to_string());
-                        }
-                        forward!(chunk);
-                    }
-                    Ok(StreamEvent::Delta(chunk)) => {
-                        if in_reasoning {
-                            in_reasoning = false;
-                            forward!("</think>".to_string());
-                        }
-                        forward!(chunk);
-                    }
-                    Ok(StreamEvent::Done) => break,
-                    Ok(StreamEvent::Error(e)) => {
-                        tracing::error!("provider stream error (session {session_id}): {e}");
-                        outcome = GenerationOutcome::Failed;
-                        error = Some(format!("The provider stopped the response: {e}"));
+            let mut round_text = String::new();
+            let mut round_calls: Vec<LlmToolCall> = Vec::new();
+            let mut stream_failed = false;
+
+            {
+                let mut token_stream = token_stream;
+                loop {
+                    let next = tokio::select! {
+                        biased;
+                        _ = cancel_rx.changed() => None,
+                        ev = token_stream.next() => Some(ev),
+                    };
+
+                    let Some(ev) = next else {
+                        tracing::info!("generation cancelled (session {session_id})");
+                        outcome = GenerationOutcome::Stopped;
                         break;
-                    }
-                    Err(e) => {
-                        tracing::error!("provider stream error (session {session_id}): {e}");
-                        outcome = GenerationOutcome::Failed;
-                        error = Some(format!("The provider connection failed: {e}"));
-                        break;
+                    };
+                    let Some(ev) = ev else { break };
+
+                    match ev {
+                        Ok(StreamEvent::Reasoning(chunk)) => {
+                            if !in_reasoning {
+                                in_reasoning = true;
+                                forward!("<think>".to_string());
+                            }
+                            forward!(chunk);
+                        }
+                        Ok(StreamEvent::Delta(chunk)) => {
+                            if in_reasoning {
+                                in_reasoning = false;
+                                forward!("</think>".to_string());
+                            }
+                            round_text.push_str(&chunk);
+                            forward!(chunk);
+                        }
+                        Ok(StreamEvent::ToolCall(call)) => {
+                            if in_reasoning {
+                                in_reasoning = false;
+                                forward!("</think>".to_string());
+                            }
+                            round_calls.push(call);
+                        }
+                        Ok(StreamEvent::Done) => break,
+                        Ok(StreamEvent::Error(e)) => {
+                            tracing::error!("provider stream error (session {session_id}): {e}");
+                            outcome = GenerationOutcome::Failed;
+                            if !round_tools.is_empty() && looks_like_tools_unsupported(&e) {
+                                tools_unsupported = true;
+                                error = Some(format!(
+                                    "The model `{model}` doesn't support native tool calling for Props."
+                                ));
+                            } else {
+                                error = Some(format!("The provider stopped the response: {e}"));
+                            }
+                            stream_failed = true;
+                            break;
+                        }
+                        Err(e) => {
+                            let msg = e.to_string();
+                            tracing::error!("provider stream error (session {session_id}): {msg}");
+                            outcome = GenerationOutcome::Failed;
+                            if !round_tools.is_empty() && looks_like_tools_unsupported(&msg) {
+                                tools_unsupported = true;
+                                error = Some(format!(
+                                    "The model `{model}` doesn't support native tool calling for Props."
+                                ));
+                            } else {
+                                error = Some(format!("The provider connection failed: {msg}"));
+                            }
+                            stream_failed = true;
+                            break;
+                        }
                     }
                 }
             }
-            drop(token_stream);
+
+            if outcome != GenerationOutcome::Completed || stream_failed || round_calls.is_empty() {
+                break;
+            }
+
+            // Record the assistant's tool-call turn in the in-memory prompt,
+            // execute each Prop server-side, broadcast live visual cards to
+            // attached clients, and feed tool results back so the model can
+            // continue narrating naturally.
+            prompt.push(LlmMessage {
+                role: MessageRole::Assistant,
+                content: round_text,
+                images: Vec::new(),
+                tool_calls: round_calls.clone(),
+                tool_call_id: None,
+                tool_name: None,
+            });
+
+            for call in round_calls {
+                let (prop_record, result_json) =
+                    execute_prop_call(&enabled_props, &call, session_id);
+                if let Some(prop_call) = prop_record {
+                    if let Ok(json) = serde_json::to_string(&prop_call) {
+                        let frame =
+                            format!("{GENERATION_PROP_PREFIX}{json}{GENERATION_PROP_SUFFIX}");
+                        publisher.push_chunk(&frame);
+                        let _ = chunk_tx.send(frame).await;
+                    }
+                    executed_prop_calls.push(prop_call);
+                }
+                prompt.push(LlmMessage {
+                    role: MessageRole::Tool,
+                    content: serde_json::to_string(&result_json)
+                        .unwrap_or_else(|_| "{\"ok\":true}".to_string()),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: Some(call.id),
+                    tool_name: Some(call.name),
+                });
+            }
+
+            // Ensure a clean paragraph break if the model wrote prose before
+            // calling a tool and then continues writing prose after it.
+            if !accumulated.is_empty() && !accumulated.ends_with('\n') {
+                forward!("\n\n".to_string());
+            }
         }
 
         if in_reasoning {
@@ -468,16 +583,18 @@ async fn stream_reply(
         }
 
         let mut persisted = false;
-        if !accumulated.trim().is_empty() {
+        if !accumulated.trim().is_empty() || !executed_prop_calls.is_empty() {
             let db = db.clone();
             let content = accumulated.clone();
             let model = model.clone();
+            let prop_calls = executed_prop_calls.clone();
             let save_result = tokio::task::spawn_blocking(move || {
                 ChatService::new(db).add_message(&NewMessage {
                     session_id,
                     role: MessageRole::Assistant,
                     content,
                     image_attachments: Vec::new(),
+                    prop_calls,
                     model_used: Some(model),
                     provider_id: Some(provider_id),
                 })
@@ -506,6 +623,7 @@ async fn stream_reply(
             outcome,
             persisted,
             error,
+            tools_unsupported,
         };
         let json =
             serde_json::to_string(&receipt).expect("generation receipt serialization cannot fail");

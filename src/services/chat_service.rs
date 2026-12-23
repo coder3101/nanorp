@@ -172,6 +172,7 @@ impl ChatService {
                             created_at: attachment.created_at,
                         })
                         .collect(),
+                    prop_calls: message.prop_calls,
                 })
                 .collect(),
         };
@@ -346,9 +347,40 @@ impl ChatService {
                 insert_attachment(&tx, att)?;
             }
 
+            for (seq, prop_call) in new.prop_calls.iter().enumerate() {
+                let style_json =
+                    serde_json::to_string(&prop_call.style).context("serialize prop style")?;
+                let args_json =
+                    serde_json::to_string(&prop_call.arguments).context("serialize prop args")?;
+                let result_json =
+                    serde_json::to_string(&prop_call.result).context("serialize prop result")?;
+                tx.execute(
+                    "INSERT INTO message_prop_calls
+                     (id, message_id, prop_slug, prop_name, style_json, arguments_json, result_json, sequence, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    rusqlite::params![
+                        prop_call.id.to_string(),
+                        msg_id.to_string(),
+                        prop_call.prop_slug,
+                        prop_call.prop_name,
+                        style_json,
+                        args_json,
+                        result_json,
+                        seq as i64,
+                        prop_call.created_at.to_rfc3339(),
+                    ],
+                )
+                .context("insert message prop call")?;
+            }
+
             // Update sidebar preview (skip for system messages).
-            if new.role != MessageRole::System && !new.content.trim().is_empty() {
-                Self::update_session_preview(&tx, new.session_id, &new.content)?;
+            if new.role != MessageRole::System {
+                if !new.content.trim().is_empty() {
+                    Self::update_session_preview(&tx, new.session_id, &new.content)?;
+                } else if let Some(first_prop) = new.prop_calls.first() {
+                    let preview = format!("[{}]", first_prop.prop_name);
+                    Self::update_session_preview(&tx, new.session_id, &preview)?;
+                }
             }
 
             // Auto-title from the first user message if none set.
@@ -371,12 +403,23 @@ impl ChatService {
         tx.commit()?;
         pending.persisted();
 
+        let saved_prop_calls: Vec<crate::models::prop::PropCall> = new
+            .prop_calls
+            .iter()
+            .cloned()
+            .map(|mut pc| {
+                pc.message_id = msg_id;
+                pc
+            })
+            .collect();
+
         Ok(Message {
             id: msg_id,
             session_id: new.session_id,
             role: new.role.clone(),
             content: new.content.clone(),
             attachments,
+            prop_calls: saved_prop_calls,
             model_used: new.model_used.clone(),
             provider_id: new.provider_id,
             created_at: now,
@@ -400,6 +443,7 @@ impl ChatService {
                     .unwrap_or(MessageRole::Assistant),
                 content: row.get(3)?,
                 attachments: Vec::new(),
+                prop_calls: Vec::new(),
                 model_used: row.get(4)?,
                 provider_id: row
                     .get::<_, Option<String>>(5)?
@@ -783,6 +827,7 @@ impl ChatService {
                     .unwrap_or(MessageRole::Assistant),
                 content: row.get(3)?,
                 attachments: Vec::new(),
+                prop_calls: Vec::new(),
                 model_used: row.get(4)?,
                 provider_id: row
                     .get::<_, Option<String>>(5)?
@@ -821,6 +866,38 @@ impl ChatService {
             }
         }
 
+        // Load all executed Prop calls for the session and group them by message.
+        let mut prop_stmt = conn.prepare(
+            "SELECT pc.id, pc.message_id, pc.prop_slug, pc.prop_name, pc.style_json, pc.arguments_json, pc.result_json, pc.created_at
+             FROM message_prop_calls pc
+             JOIN messages m ON pc.message_id = m.id
+             WHERE m.session_id = ?1
+             ORDER BY pc.sequence ASC, pc.created_at ASC",
+        )?;
+        let prop_rows = prop_stmt.query_map(rusqlite::params![session_id.to_string()], |row| {
+            let style_json: String = row.get(4)?;
+            let args_json: String = row.get(5)?;
+            let result_json: String = row.get(6)?;
+            Ok(crate::models::prop::PropCall {
+                id: parse_uuid(row.get::<_, String>(0)?)?,
+                message_id: parse_uuid(row.get::<_, String>(1)?)?,
+                prop_slug: row.get(2)?,
+                prop_name: row.get(3)?,
+                style: serde_json::from_str(&style_json).unwrap_or_default(),
+                arguments: serde_json::from_str(&args_json)
+                    .unwrap_or_else(|_| serde_json::json!({})),
+                result: serde_json::from_str(&result_json)
+                    .unwrap_or_else(|_| serde_json::json!({})),
+                created_at: parse_dt(row.get::<_, String>(7)?)?,
+            })
+        })?;
+        for r in prop_rows {
+            let prop_call = r?;
+            if let Some(m) = messages.iter_mut().find(|m| m.id == prop_call.message_id) {
+                m.prop_calls.push(prop_call);
+            }
+        }
+
         Ok(messages)
     }
 
@@ -841,6 +918,9 @@ impl ChatService {
             role: MessageRole::System,
             content: system,
             images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
         }];
 
         for msg in self.list_messages(session_id)? {
@@ -848,12 +928,24 @@ impl ChatService {
             if msg.role == MessageRole::System {
                 continue;
             }
-            let content = resolve_placeholders(&msg.content, &character.name, user_name);
+            let mut content = resolve_placeholders(&msg.content, &character.name, user_name);
+            if !msg.prop_calls.is_empty() {
+                let summary = summarize_prop_calls_for_prompt(&msg.prop_calls);
+                if !summary.is_empty() {
+                    if !content.is_empty() {
+                        content.push_str("\n\n");
+                    }
+                    content.push_str(&summary);
+                }
+            }
             let images = load_images(&msg.attachments)?;
             out.push(LlmMessage {
                 role: msg.role,
                 content,
                 images,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
             });
         }
 
@@ -911,6 +1003,7 @@ fn export_markdown(document: &ChatExportDocument) -> String {
             MessageRole::System => "System",
             MessageRole::User => "User",
             MessageRole::Assistant => "Assistant",
+            MessageRole::Tool => "Tool",
         };
         markdown.push_str(&format!("## {role}\n\n"));
         markdown.push_str(&format!("_{}_", message.created_at.to_rfc3339()));
@@ -945,10 +1038,56 @@ fn export_markdown(document: &ChatExportDocument) -> String {
                 ));
             }
         }
+        if !message.prop_calls.is_empty() {
+            markdown.push_str("\n**Props**\n\n");
+            for prop_call in &message.prop_calls {
+                markdown.push_str(&format!(
+                    "- **{}** (`{}`): `{}`\n",
+                    single_line(&prop_call.prop_name),
+                    single_line(&prop_call.prop_slug),
+                    serde_json::to_string(&prop_call.arguments).unwrap_or_default(),
+                ));
+            }
+        }
         markdown.push_str("\n---\n\n");
     }
 
     markdown
+}
+
+fn summarize_prop_calls_for_prompt(prop_calls: &[crate::models::prop::PropCall]) -> String {
+    let mut lines = Vec::new();
+    for call in prop_calls {
+        if call.prop_slug == "roll_dice" {
+            let expr = call.result["expression"].as_str().unwrap_or("dice");
+            let total = call.result["total"].as_i64().unwrap_or(0);
+            let reason = call.arguments["reason"].as_str().unwrap_or("check");
+            lines.push(format!(
+                "[Prop roll_dice: {reason} ({expr}) -> total {total}]"
+            ));
+        } else if call.style.template == crate::models::prop::PropTemplate::Canvas
+            || call.prop_slug == "draw_svg"
+        {
+            let title = call.arguments["title"].as_str().unwrap_or(&call.prop_name);
+            let caption = call.arguments["caption"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty());
+            match caption {
+                Some(cap) => lines.push(format!(
+                    "[Prop {}: drew SVG canvas \"{}\" — {}]",
+                    call.prop_slug, title, cap
+                )),
+                None => lines.push(format!(
+                    "[Prop {}: drew SVG canvas \"{}\"]",
+                    call.prop_slug, title
+                )),
+            }
+        } else {
+            let args = serde_json::to_string(&call.arguments).unwrap_or_default();
+            lines.push(format!("[Prop {}: {}]", call.prop_slug, args));
+        }
+    }
+    lines.join("\n")
 }
 
 fn single_line(text: &str) -> String {
@@ -1327,6 +1466,7 @@ mod tests {
             role: MessageRole::User,
             content: content.to_string(),
             image_attachments: Vec::new(),
+            prop_calls: Vec::new(),
             model_used: None,
             provider_id: None,
         }
@@ -1338,6 +1478,7 @@ mod tests {
             role: MessageRole::Assistant,
             content: content.to_string(),
             image_attachments: Vec::new(),
+            prop_calls: Vec::new(),
             model_used: Some("test-model".to_string()),
             provider_id: None,
         }

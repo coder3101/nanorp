@@ -1,6 +1,8 @@
 use crate::components::avatar::{gradient as avatar_gradient, initial};
+use crate::components::chat::prop_card::PropCard;
 use crate::components::ui::confirm::use_confirm;
 use crate::models::message::{Attachment, EditPayload, ImageUpload, Message, MessageRole};
+use crate::models::prop::{PropCall, PropTemplate};
 use leptos::callback::Callable;
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsCast;
@@ -100,6 +102,14 @@ fn format_time(dt: &chrono::DateTime<chrono::Utc>) -> String {
         .to_string()
 }
 
+fn short_model_name(model_id: &str) -> &str {
+    model_id
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(model_id)
+}
+
 /// Resolve an attachment's `file_path` to an `<img src>` URL. Supports both
 /// persisted server paths (`attachments/...`) and optimistic in-memory `data:`
 /// URLs used while a message is being uploaded.
@@ -158,6 +168,13 @@ pub fn MessageBubble(
     #[prop(into)] character_avatar: Signal<Option<String>>,
     #[prop(optional)] is_streaming: Signal<bool>,
     #[prop(optional)] streaming_content: Signal<String>,
+    /// Live Prop cards emitted by the model while this assistant turn is streaming.
+    #[prop(optional)]
+    streaming_props: Signal<Vec<PropCall>>,
+    /// True when this message is the latest message in the conversation (used to
+    /// enable clickable story choices only on the current turn).
+    #[prop(optional, into)]
+    is_latest: Signal<bool>,
     /// Whether to render the model's reasoning block.
     #[prop(into)]
     render_thinking: Signal<bool>,
@@ -174,10 +191,14 @@ pub fn MessageBubble(
     on_edit: Option<Callback<EditPayload>>,
     /// Called with the latest eligible assistant message id to regenerate it.
     on_regenerate: Option<Callback<Uuid>>,
+    /// Called when the user clicks an interactive Choice Prop button.
+    #[prop(default = None)]
+    on_select_choice: Option<Callback<String>>,
 ) -> impl IntoView {
     let is_user = message.role == MessageRole::User;
     let content = message.content.clone();
     let attachments = message.attachments.clone();
+    let persisted_props = StoredValue::new(message.prop_calls.clone());
     let model_used = message.model_used.clone();
     let time = StoredValue::new(format_time(&message.created_at));
     let msg_id = message.id;
@@ -199,9 +220,27 @@ pub fn MessageBubble(
         let kept = RwSignal::new(Vec::<Attachment>::new());
         let pending = RwSignal::new(Vec::<PendingImg>::new());
         let file_input = NodeRef::<leptos::html::Input>::new();
+        let edit_textarea_ref = NodeRef::<leptos::html::Textarea>::new();
 
         let can_save_edit = Signal::derive(move || {
             !draft.get().trim().is_empty() || !kept.get().is_empty() || !pending.get().is_empty()
+        });
+        let edit_image_count = Signal::derive(move || kept.with(Vec::len) + pending.with(Vec::len));
+
+        // Auto-focus and auto-size the inline edit textarea when edit mode opens.
+        Effect::new(move |_| {
+            if !editing.get() {
+                return;
+            }
+            if let Some(ta) = edit_textarea_ref.get() {
+                let el: &leptos::web_sys::HtmlElement = ta.as_ref();
+                let _ = el.style().set_property("height", "auto");
+                let h = ta.scroll_height().max(72);
+                let _ = el.style().set_property("height", &format!("{h}px"));
+                let _ = ta.focus();
+                let len = ta.value().len() as u32;
+                let _ = ta.set_selection_range(len, len);
+            }
         });
 
         let start_edit = move || {
@@ -285,14 +324,42 @@ pub fn MessageBubble(
             }
         };
 
+        let toast_for_paste = toast.clone();
+        let handle_edit_paste = move |_ev: leptos::web_sys::ClipboardEvent| {
+            #[cfg(feature = "hydrate")]
+            {
+                if let Some(data) = _ev.clipboard_data() {
+                    let items = data.items();
+                    let kept_images = kept.get_untracked();
+                    for i in 0..items.length() {
+                        if let Some(item) = items.get(i) {
+                            if item.type_().starts_with("image/") {
+                                _ev.prevent_default();
+                                if let Ok(Some(blob)) = item.get_as_file() {
+                                    read_image_file(
+                                        blob,
+                                        pending,
+                                        kept_images.clone(),
+                                        &toast_for_paste,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            #[cfg(not(feature = "hydrate"))]
+            let _ = &toast_for_paste;
+        };
+
         view! {
-            <div class="group flex animate-fade-in items-start justify-end gap-2 px-2.5 py-1.5 sm:gap-3 sm:px-4 sm:py-2">
+            <div class="group flex animate-fade-in justify-end px-2.5 py-1.5 sm:px-4 sm:py-2">
                 <div class=move || format!(
                     "flex min-w-0 flex-col items-end {}",
                     if editing.get() {
-                        "w-full max-w-[32rem]"
+                        "w-full max-w-2xl"
                     } else {
-                        "max-w-[calc(100%_-_2.5rem)] sm:max-w-[78%]"
+                        "max-w-[88%] sm:max-w-[78%]"
                     }
                 )>
                     <Show
@@ -300,7 +367,7 @@ pub fn MessageBubble(
                         fallback={
                             let content_for_view = content_for_view.clone();
                             move || view! {
-                                <div class="rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2.5 text-primary-foreground shadow-sm sm:px-4">
+                                <div class="rounded-[22px] rounded-br-md bg-primary px-4 py-2.5 text-primary-foreground shadow-sm">
                                     <ImageGrid attachments=attachments.clone() is_user=true has_text=has_text />
                                     {has_text.then(|| view! {
                                         <p class="whitespace-pre-wrap break-words text-[15px] leading-relaxed sm:text-sm">
@@ -311,20 +378,45 @@ pub fn MessageBubble(
                             }
                         }
                     >
-                        // Inline edit mode.
-                        <div class="w-full rounded-2xl border border-border bg-card p-3 shadow-md">
-                            <Show when=move || !kept.get().is_empty() || !pending.get().is_empty()>
-                                <div class="mb-2.5 flex flex-wrap gap-2">
+                        // Elevated inline edit card matching the floating composer design.
+                        <div class="w-full overflow-hidden rounded-[22px] border border-primary/45 bg-card/95 \
+                                    shadow-[0_10px_34px_rgb(0,0,0,0.08)] dark:shadow-[0_10px_34px_rgb(0,0,0,0.34)] \
+                                    ring-4 ring-primary/10 backdrop-blur-md animate-fade-in">
+                            // Subtle header bar with rewind notice when editing earlier turns.
+                            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/30 px-3.5 py-2">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="text-primary" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+                                        "Editing message"
+                                    </span>
+                                    <Show when=move || later_message_count.get() != 0>
+                                        <span class="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                                            <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                                            {move || {
+                                                let n = later_message_count.get();
+                                                format!("Rewinds {n} later turn{}", if n == 1 { "" } else { "s" })
+                                            }}
+                                        </span>
+                                    </Show>
+                                </div>
+                                <span class="hidden rounded-md border border-border/70 bg-background/80 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline">
+                                    "Esc to cancel"
+                                </span>
+                            </div>
+
+                            // Tucked-in attachment tray inside the edit card.
+                            <Show when=move || edit_image_count.get() != 0>
+                                <div class="flex gap-2 overflow-x-auto border-b border-border/50 bg-muted/20 px-3.5 py-2.5">
                                     <For each=move || kept.get() key=|a| a.id let:att>
                                         {
                                             let att_id = att.id;
                                             let src = attachment_src(&att.file_path);
                                             view! {
-                                                <div class="relative">
-                                                    <img src=src alt="Message attachment" class="h-16 w-16 rounded-xl border border-border object-cover" />
+                                                <div class="relative shrink-0">
+                                                    <img src=src alt="Message attachment" class="h-14 w-14 rounded-xl border border-border/80 object-cover shadow-xs" />
                                                     <button
                                                         type="button"
-                                                        class="absolute -right-2 -top-2 flex h-7 w-7 items-center justify-center rounded-full bg-destructive text-xs text-destructive-foreground shadow sm:h-6 sm:w-6"
+                                                        class="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-foreground text-[10px] font-bold text-background shadow-sm transition-transform hover:scale-110 hover:bg-destructive hover:text-destructive-foreground"
                                                         title="Remove image"
                                                         aria-label="Remove image"
                                                         on:click=move |_| kept.update(|v| v.retain(|a| a.id != att_id))
@@ -340,11 +432,11 @@ pub fn MessageBubble(
                                             let pid = p.id;
                                             let src = format!("data:{};base64,{}", p.content_type, p.data);
                                             view! {
-                                                <div class="relative">
-                                                    <img src=src alt="Message attachment" class="h-16 w-16 rounded-xl border border-border object-cover" />
+                                                <div class="relative shrink-0">
+                                                    <img src=src alt="Message attachment" class="h-14 w-14 rounded-xl border border-primary/40 object-cover shadow-xs" />
                                                     <button
                                                         type="button"
-                                                        class="absolute -right-2 -top-2 flex h-7 w-7 items-center justify-center rounded-full bg-destructive text-xs text-destructive-foreground shadow sm:h-6 sm:w-6"
+                                                        class="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-foreground text-[10px] font-bold text-background shadow-sm transition-transform hover:scale-110 hover:bg-destructive hover:text-destructive-foreground"
                                                         title="Remove image"
                                                         aria-label="Remove image"
                                                         on:click=move |_| pending.update(|v| v.retain(|x| x.id != pid))
@@ -358,13 +450,24 @@ pub fn MessageBubble(
                                 </div>
                             </Show>
 
+                            // Unobstructed full-width auto-growing textarea.
                             <textarea
-                                class="min-h-[84px] w-full resize-y rounded-xl border border-input bg-background px-3 py-2 text-sm leading-relaxed focus:outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+                                node_ref=edit_textarea_ref
+                                class="block max-h-[36dvh] min-h-[72px] w-full resize-none overflow-y-auto scroll-area border-0 bg-transparent \
+                                       px-4 py-3 text-base leading-relaxed text-foreground placeholder:text-muted-foreground/70 \
+                                       sm:max-h-[260px] sm:text-sm focus:outline-none focus-visible:outline-none"
+                                placeholder="Edit your message…"
+                                aria-label="Edit message"
                                 prop:value=move || draft.get()
                                 on:input=move |ev| {
                                     let ta = ev.target().unwrap().unchecked_into::<leptos::web_sys::HtmlTextAreaElement>();
                                     draft.set(ta.value());
+                                    let el: &leptos::web_sys::HtmlElement = ta.as_ref();
+                                    let _ = el.style().set_property("height", "auto");
+                                    let h = ta.scroll_height().max(72);
+                                    let _ = el.style().set_property("height", &format!("{h}px"));
                                 }
+                                on:paste=handle_edit_paste.clone()
                                 on:keydown={
                                     let cancel_edit = cancel_edit.clone();
                                     let submit_edit = submit_edit.clone();
@@ -408,20 +511,30 @@ pub fn MessageBubble(
                                 }
                             />
 
-                            <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                            // Bottom composer toolbar inside the edit card.
+                            <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 bg-muted/15 px-2.5 py-2">
                                 <button
                                     type="button"
-                                    class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-input bg-background px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                                    title="Add image"
+                                    class="inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                    title="Attach image (or paste)"
                                     on:click=move |_| { if let Some(i) = file_input.get() { i.click(); } }
                                 >
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
-                                    "Add image"
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                                    <span>"Attach"</span>
+                                    <Show when=move || edit_image_count.get() != 0>
+                                        <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground/10 px-1 text-[10px] font-semibold text-foreground">
+                                            {move || edit_image_count.get()}
+                                        </span>
+                                    </Show>
                                 </button>
-                                <div class="flex gap-2">
+
+                                <div class="flex items-center gap-1.5">
+                                    <span class="hidden select-none pr-1 text-[11px] text-muted-foreground/60 sm:inline">
+                                        "⌘↵ to save"
+                                    </span>
                                     <button
                                         type="button"
-                                        class="inline-flex h-8 items-center rounded-lg border border-input bg-background px-3 text-xs font-medium transition-colors hover:bg-accent"
+                                        class="inline-flex h-8 items-center rounded-full px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                         on:click={
                                             let cancel_edit = cancel_edit.clone();
                                             move |_| cancel_edit()
@@ -431,14 +544,15 @@ pub fn MessageBubble(
                                     </button>
                                     <button
                                         type="button"
-                                        class="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground shadow-xs transition-colors hover:bg-primary/90 disabled:opacity-50"
+                                        class="inline-flex h-8 items-center gap-1.5 rounded-full bg-primary px-3.5 text-xs font-semibold text-primary-foreground shadow-xs transition-all hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                         disabled=move || !can_save_edit.get()
                                         on:click={
                                             let submit_edit = submit_edit.clone();
                                             move |_| submit_edit()
                                         }
                                     >
-                                        "Save & submit"
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
+                                        <span>"Save & send"</span>
                                     </button>
                                 </div>
                             </div>
@@ -446,29 +560,25 @@ pub fn MessageBubble(
                     </Show>
 
                     <Show when=move || !editing.get()>
-                        <div class="mt-1 flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-1 px-1 opacity-0 transition-opacity \
+                        <div class="mt-1 flex max-w-full flex-wrap items-center justify-end gap-1 px-1 opacity-0 transition-opacity \
                                     group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+                            <span class="px-1 text-[11px] tabular-nums text-muted-foreground/75">{time.get_value()}</span>
                             <Show when=move || has_text>
                                 <CopyButton text=content_for_copy />
                             </Show>
                             <Show when=move || on_edit.is_some() && can_edit.get()>
                                 <button
                                     type="button"
-                                    class="inline-flex min-h-7 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground pointer-coarse:min-h-10"
+                                    class="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent/80 hover:text-foreground pointer-coarse:h-9"
                                     title="Edit message"
                                     on:click=move |_| start_edit()
                                 >
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4Z"/></svg>
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
                                     "Edit"
                                 </button>
                             </Show>
-                            <span class="px-1 text-[11px] tabular-nums text-muted-foreground/80">{time.get_value()}</span>
                         </div>
                     </Show>
-                </div>
-                // "You" avatar
-                <div class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-secondary text-[10px] font-semibold text-secondary-foreground ring-1 ring-border/60 sm:h-8 sm:w-8 sm:text-[11px]">
-                    "You"
                 </div>
             </div>
         }.into_any()
@@ -492,6 +602,36 @@ pub fn MessageBubble(
             Signal::derive(move || is_streaming.get() && parsed.with(|p| p.reasoning_open));
         let copy_text = Signal::derive(move || parsed.with(|p| p.answer.clone()));
         let has_answer = Signal::derive(move || parsed.with(|p| !p.answer.is_empty()));
+        let all_props = Signal::derive(move || {
+            if is_streaming.get() {
+                streaming_props.get()
+            } else {
+                persisted_props.get_value()
+            }
+        });
+        let lead_props = Signal::derive(move || {
+            all_props
+                .get()
+                .into_iter()
+                .filter(|p| p.style.template != PropTemplate::Choices)
+                .collect::<Vec<_>>()
+        });
+        let choice_props = Signal::derive(move || {
+            all_props
+                .get()
+                .into_iter()
+                .filter(|p| p.style.template == PropTemplate::Choices)
+                .collect::<Vec<_>>()
+        });
+        let choices_interactive =
+            Signal::derive(move || is_latest.get() && !is_streaming.get() && can_edit.get());
+        let show_text_card = Signal::derive(move || {
+            has_answer.get()
+                || has_reasoning.get()
+                || is_streaming.get()
+                || has_attachments
+                || all_props.with(|p| p.is_empty())
+        });
 
         let avatar = move || {
             let name = character_name.get();
@@ -522,71 +662,103 @@ pub fn MessageBubble(
         };
 
         view! {
-            <div class="group flex animate-fade-in items-start gap-2 px-2.5 py-1.5 sm:gap-3 sm:px-4 sm:py-2">
+            <div class="group flex animate-fade-in items-start gap-2.5 px-2.5 py-1.5 sm:gap-3 sm:px-4 sm:py-2">
                 {avatar}
-                <div class="flex min-w-0 max-w-[calc(100%_-_2.5rem)] flex-col items-start sm:max-w-[82%]">
+                <div class="flex min-w-0 max-w-[calc(100%_-_2.5rem)] flex-col items-start sm:max-w-[84%]">
                     <Show when=move || !character_name.get().is_empty()>
-                        <span class="mb-1 ml-1 text-[11px] font-medium text-muted-foreground">
+                        <span class="mb-1 ml-1 text-[11px] font-semibold tracking-tight text-muted-foreground">
                             {move || character_name.get()}
                         </span>
                     </Show>
 
-                    <div class="w-full rounded-2xl rounded-tl-sm border border-border/80 bg-card px-3.5 py-2.5 text-card-foreground shadow-xs sm:px-4 sm:py-3">
-                        <ImageGrid attachments=attachments is_user=false has_text=true />
+                    // Visual Props (Scene, Dice, Status, Artifact, Stage Effect, Canvas Sketch)
+                    <Show when=move || !lead_props.with(|p| p.is_empty())>
+                        <div class="mb-2 flex w-full flex-col gap-2">
+                            <For
+                                each=move || lead_props.get()
+                                key=|call| call.id
+                                let:call
+                            >
+                                <PropCard call=call />
+                            </For>
+                        </div>
+                    </Show>
 
-                        // Reasoning ("thinking") block — mounted once when reasoning
-                        // appears so streaming tokens never remount/flicker it.
-                        <Show when=move || has_reasoning.get()>
-                            <ThinkingBlock
-                                text=reasoning_text
-                                streaming=reasoning_streaming
-                            />
-                        </Show>
+                    <Show when=move || show_text_card.get()>
+                        <div class="w-full rounded-[22px] rounded-tl-md border border-border/70 bg-card px-4 py-3 text-card-foreground shadow-xs">
+                            <ImageGrid attachments=attachments.clone() is_user=false has_text=true />
 
-                        // The visible answer, rendered from markdown.
-                        <Show when=move || has_answer.get() || (!is_streaming.get() && !has_attachments)>
-                            <div
-                                class="prose max-w-none break-words text-[15px] sm:text-sm"
-                                inner_html=move || parsed.with(|p| crate::markdown::render_markdown(&p.answer))
-                            ></div>
-                        </Show>
+                            // Reasoning ("thinking") block — mounted once when reasoning
+                            // appears so streaming tokens never remount/flicker it.
+                            <Show when=move || has_reasoning.get()>
+                                <ThinkingBlock
+                                    text=reasoning_text
+                                    streaming=reasoning_streaming
+                                />
+                            </Show>
 
-                        // Streaming indicator: subtle pulsing bar after text, or
-                        // bouncing dots while waiting for the first visible token.
-                        {move || {
-                            if !is_streaming.get() {
-                                return None;
-                            }
-                            let (has_r, r_open, ans_non_empty) = parsed.with(|p| {
-                                (p.reasoning.is_some(), p.reasoning_open, !p.answer.is_empty())
-                            });
-                            if ans_non_empty {
-                                return Some(view! {
-                                    <span class="mt-1 inline-flex items-center gap-1.5 text-[11px] text-primary/80" aria-hidden="true">
-                                        <span class="inline-block h-2 w-2 animate-pulse rounded-full bg-primary" />
-                                    </span>
-                                }.into_any());
-                            }
-                            if has_r && render_thinking.get() {
-                                return None;
-                            }
-                            Some(if r_open {
-                                view! { <StreamingDots label="Thinking" /> }.into_any()
-                            } else {
-                                view! { <StreamingDots /> }.into_any()
-                            })
-                        }}
-                    </div>
+                            // The visible answer, rendered from markdown.
+                            <Show when=move || has_answer.get() || (!is_streaming.get() && !has_attachments && all_props.with(|p| p.is_empty()))>
+                                <div
+                                    class="prose max-w-none break-words text-[15px] sm:text-sm"
+                                    inner_html=move || parsed.with(|p| crate::markdown::render_markdown(&p.answer))
+                                ></div>
+                            </Show>
 
-                    // Meta row: actions + model badge + timestamp (not while streaming).
+                            // Streaming indicator: subtle pulsing dot after text, or
+                            // bouncing dots while waiting for the first visible token.
+                            {move || {
+                                if !is_streaming.get() {
+                                    return None;
+                                }
+                                let (has_r, r_open, ans_non_empty) = parsed.with(|p| {
+                                    (p.reasoning.is_some(), p.reasoning_open, !p.answer.is_empty())
+                                });
+                                if ans_non_empty {
+                                    return Some(view! {
+                                        <span class="mt-1 inline-flex items-center gap-1.5 text-[11px] text-primary/80" aria-hidden="true">
+                                            <span class="inline-block h-2 w-2 animate-pulse rounded-full bg-primary" />
+                                        </span>
+                                    }.into_any());
+                                }
+                                if has_r && render_thinking.get() {
+                                    return None;
+                                }
+                                Some(if r_open {
+                                    view! { <StreamingDots label="Thinking" /> }.into_any()
+                                } else {
+                                    view! { <StreamingDots /> }.into_any()
+                                })
+                            }}
+                        </div>
+                    </Show>
+
+                    // Interactive Story Choices appear right underneath the reply
+                    <Show when=move || !choice_props.with(|p| p.is_empty())>
+                        <div class="mt-2 flex w-full flex-col gap-2">
+                            <For
+                                each=move || choice_props.get()
+                                key=|call| call.id
+                                let:call
+                            >
+                                <PropCard
+                                    call=call
+                                    interactive=choices_interactive
+                                    on_select_choice=on_select_choice
+                                />
+                            </For>
+                        </div>
+                    </Show>
+
+                    // Meta row: compact pill actions + concise model badge + timestamp.
                     <Show when=move || !is_streaming.get()>
-                        <div class="mt-1 flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-1 px-1 opacity-0 transition-opacity \
+                        <div class="mt-1 flex max-w-full flex-wrap items-center gap-1 px-1 opacity-0 transition-opacity \
                                     group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
                             <CopyButton text=copy_text />
                             <Show when=move || on_regenerate.is_some() && can_regenerate.get()>
                                 <button
                                     type="button"
-                                    class="inline-flex min-h-7 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground pointer-coarse:min-h-10"
+                                    class="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent/80 hover:text-foreground pointer-coarse:h-9"
                                     title="Regenerate response"
                                     on:click=move |_| {
                                         if let Some(cb) = on_regenerate {
@@ -594,16 +766,22 @@ pub fn MessageBubble(
                                         }
                                     }
                                 >
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
                                     "Regenerate"
                                 </button>
                             </Show>
-                            {model_used.clone().map(|m| view! {
-                                <span class="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                                    {m}
-                                </span>
+                            {model_used.clone().map(|m| {
+                                let short = short_model_name(&m).to_string();
+                                view! {
+                                    <span
+                                        class="max-w-44 truncate rounded-full border border-border/60 bg-muted/60 px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
+                                        title=m
+                                    >
+                                        {short}
+                                    </span>
+                                }
                             })}
-                            <span class="px-1 text-[11px] tabular-nums text-muted-foreground/80">{time.get_value()}</span>
+                            <span class="px-1 text-[11px] tabular-nums text-muted-foreground/75">{time.get_value()}</span>
                         </div>
                     </Show>
                 </div>
@@ -627,7 +805,7 @@ fn CopyButton(#[prop(into)] text: Signal<String>) -> impl IntoView {
     view! {
         <button
             type="button"
-            class="inline-flex min-h-7 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground pointer-coarse:min-h-10"
+            class="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent/80 hover:text-foreground pointer-coarse:h-9"
             title="Copy"
             on:click=move |_| {
                 #[cfg(feature = "hydrate")]
@@ -664,12 +842,12 @@ fn CopyButton(#[prop(into)] text: Signal<String>) -> impl IntoView {
         >
             {move || if copied.get() {
                 view! {
-                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="text-emerald-500" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                    <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="text-emerald-500" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                     <span class="text-emerald-600 dark:text-emerald-400">"Copied"</span>
                 }.into_any()
             } else {
                 view! {
-                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                    <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
                     "Copy"
                 }.into_any()
             }}
@@ -718,7 +896,7 @@ fn ThinkingBlock(
     });
 
     view! {
-        <div class="mb-2.5 overflow-hidden rounded-xl border border-border/70 bg-muted/45">
+        <div class="mb-3 overflow-hidden rounded-2xl border border-border/60 bg-muted/35">
             <button
                 type="button"
                 class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
@@ -729,17 +907,17 @@ fn ThinkingBlock(
                 }
             >
                 <span class=move || format!(
-                    "flex h-5 w-5 shrink-0 items-center justify-center rounded-md {}",
+                    "flex h-5 w-5 shrink-0 items-center justify-center rounded-full {}",
                     if streaming.get() { "bg-primary/15 text-primary" } else { "bg-muted text-muted-foreground" }
                 )>
-                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 2.38 1.19 4.47 3 5.74V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.26c1.81-1.27 3-3.36 3-5.74a7 7 0 0 0-7-7Z"/><path d="M9 21h6"/></svg>
+                    <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 2.38 1.19 4.47 3 5.74V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.26c1.81-1.27 3-3.36 3-5.74a7 7 0 0 0-7-7Z"/><path d="M9 21h6"/></svg>
                 </span>
-                <span>{move || if streaming.get() { "Thinking…" } else { "Reasoning" }}</span>
+                <span class="font-semibold">{move || if streaming.get() { "Thinking…" } else { "Thought process" }}</span>
                 <Show when=move || streaming.get()>
                     <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" aria-hidden="true" />
                 </Show>
                 <svg
-                    xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24"
+                    xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24"
                     fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
                     aria-hidden="true"
                     class=move || {
@@ -751,8 +929,8 @@ fn ThinkingBlock(
                 </svg>
             </button>
             <Show when=move || expanded.get()>
-                <div class="max-h-72 overflow-y-auto scroll-area border-t border-border/60 px-3 py-2.5">
-                    <p class="whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">
+                <div class="max-h-72 overflow-y-auto scroll-area border-t border-border/50 px-3.5 py-2.5">
+                    <p class="whitespace-pre-wrap break-words border-l-2 border-primary/25 pl-3 text-xs leading-relaxed text-muted-foreground">
                         {move || text.get()}
                     </p>
                 </div>

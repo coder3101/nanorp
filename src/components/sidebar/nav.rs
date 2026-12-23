@@ -54,6 +54,14 @@ pub fn Nav(#[prop(optional)] on_navigate: Option<Callback<()>>) -> impl IntoView
                 </svg>
                 "Characters"
             </A>
+            <A href="/props" attr:class=move || item_class("/props", false) on:click=on_click>
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
+                     fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                     stroke-linejoin="round" class="shrink-0" aria-hidden="true">
+                    <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/>
+                </svg>
+                "Props"
+            </A>
             <A href="/settings" attr:class=move || item_class("/settings", false) on:click=on_click>
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
                      fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"

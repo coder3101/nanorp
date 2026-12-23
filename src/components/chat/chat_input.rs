@@ -1,3 +1,4 @@
+use crate::components::chat::props_picker::PropsPicker;
 use crate::components::ui::toast::use_toast;
 use crate::models::message::ImageUpload;
 use crate::services::generation_tracker::use_generation_tracker;
@@ -22,6 +23,8 @@ use crate::models::message::{MAX_IMAGES_PER_MESSAGE, MAX_IMAGE_BYTES, MAX_TOTAL_
 #[component]
 pub fn ChatInput(
     session_id: Uuid,
+    enabled_prop_ids: RwSignal<Vec<Uuid>>,
+    #[prop(optional, into)] character_name: Signal<String>,
     on_send: Callback<(String, Vec<ImageUpload>)>,
     #[prop(optional)] on_stop: Option<Callback<()>>,
     #[prop(optional)] is_streaming: Signal<bool>,
@@ -230,9 +233,11 @@ pub fn ChatInput(
         }
     };
 
+    let image_count = Signal::derive(move || pending_images.with(|imgs| imgs.len()));
+
     view! {
         <div
-            class="sticky bottom-0 z-20 shrink-0 border-t border-border/80 bg-background/90 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5 backdrop-blur-md sm:px-4 sm:pt-3"
+            class="sticky bottom-0 z-20 shrink-0 bg-gradient-to-t from-background via-background/95 to-transparent px-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-5 sm:pb-4"
             on:dragover=move |ev| {
                 ev.prevent_default();
                 dragging.set(true);
@@ -241,86 +246,67 @@ pub fn ChatInput(
             on:drop=handle_drop
         >
             <div class="mx-auto max-w-3xl">
-                <Show when=move || !pending_images.get().is_empty()>
-                    <div class="mb-2.5 flex gap-2 overflow-x-auto pb-1 pt-1.5">
-                        <For
-                            each=move || pending_images.get()
-                            key=|img| img.id
-                            let:img
-                        >
-                            <div class="group relative shrink-0">
-                                <img
-                                    src=format!("data:{};base64,{}", img.content_type, img.data)
-                                    alt="Pending image attachment"
-                                    class="h-18 w-18 rounded-xl border border-border object-cover shadow-xs"
-                                />
-                                <button
-                                    type="button"
-                                    class="absolute -right-1.5 -top-1.5 flex h-6 w-6 items-center justify-center \
-                                           rounded-full bg-destructive text-xs text-destructive-foreground shadow-sm \
-                                           transition-transform hover:scale-105"
-                                    aria-label="Remove image"
-                                    on:click=move |_| remove_image(img.id)
-                                >
-                                    "✕"
-                                </button>
-                                <span class="absolute bottom-1 left-1 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-xs">
-                                    {format_file_size(img.file_size)}
-                                </span>
-                            </div>
-                        </For>
-                    </div>
-                </Show>
-
-                // Unified composer pill with drag-drop visual state.
+                // Elevated two-zone floating composer card.
                 <div class=move || format!(
-                    "flex items-end gap-1.5 rounded-2xl border bg-card p-1.5 shadow-sm transition-all \
-                     focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25 {}",
+                    "overflow-hidden rounded-[24px] border bg-card/95 backdrop-blur-md transition-all duration-150 \
+                     shadow-[0_8px_30px_rgb(0,0,0,0.06)] dark:shadow-[0_8px_30px_rgb(0,0,0,0.28)] \
+                     focus-within:border-primary/45 focus-within:ring-4 focus-within:ring-primary/10 {}",
                     if dragging.get() {
-                        "border-primary border-dashed bg-primary/5 ring-2 ring-primary/25"
+                        "border-primary border-dashed bg-primary/[0.04] ring-4 ring-primary/15"
                     } else {
-                        "border-input"
+                        "border-border/80"
                     }
                 )>
-                    <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp,image/gif,.heic,.heif"
-                        multiple=true
-                        class="hidden"
-                        node_ref=file_input_ref
-                        on:change=handle_file_select
-                    />
-                    <button
-                        type="button"
-                        class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl \
-                               text-muted-foreground transition-colors hover:bg-accent hover:text-foreground \
-                               disabled:opacity-45 pointer-coarse:h-11 pointer-coarse:w-11"
-                        title="Attach image (or drag & drop / paste)"
-                        aria-label="Attach image"
-                        disabled=move || is_streaming.get()
-                        on:click=move |_| {
-                            if let Some(input) = file_input_ref.get() {
-                                input.click();
-                            }
-                        }
-                    >
-                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
-                             fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                             stroke-linejoin="round" aria-hidden="true">
-                            <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
-                        </svg>
-                    </button>
+                    // Attached images tray neatly tucked inside the top of the card.
+                    <Show when=move || image_count.get() != 0>
+                        <div class="flex gap-2 overflow-x-auto border-b border-border/50 bg-muted/20 px-3.5 py-2.5">
+                            <For
+                                each=move || pending_images.get()
+                                key=|img| img.id
+                                let:img
+                            >
+                                <div class="group relative shrink-0">
+                                    <img
+                                        src=format!("data:{};base64,{}", img.content_type, img.data)
+                                        alt="Pending image attachment"
+                                        class="h-16 w-16 rounded-xl border border-border/80 object-cover shadow-xs"
+                                    />
+                                    <button
+                                        type="button"
+                                        class="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center \
+                                               rounded-full bg-foreground text-[10px] font-bold text-background shadow-sm \
+                                               transition-transform hover:scale-110 hover:bg-destructive hover:text-destructive-foreground"
+                                        aria-label="Remove image"
+                                        on:click=move |_| remove_image(img.id)
+                                    >
+                                        "✕"
+                                    </button>
+                                    <span class="absolute bottom-1 left-1 rounded-md bg-black/65 px-1.5 py-0.5 text-[9px] font-medium text-white backdrop-blur-xs">
+                                        {format_file_size(img.file_size)}
+                                    </span>
+                                </div>
+                            </For>
+                        </div>
+                    </Show>
 
+                    // Full-width unobstructed textarea.
                     <textarea
-                        class="max-h-[32dvh] min-h-[40px] flex-1 resize-none overflow-y-auto scroll-area border-0 bg-transparent px-1.5 py-2 \
-                               text-base leading-relaxed placeholder:text-muted-foreground/75 sm:max-h-[180px] sm:text-sm \
-                               focus:outline-none focus-visible:outline-none"
-                        placeholder=move || if dragging.get() {
-                            "Drop images to attach…"
-                        } else if send_disabled.get() {
-                            "Type a message… (pick a model above to send)"
-                        } else {
-                            "Message…"
+                        class="block max-h-[30dvh] min-h-[46px] w-full resize-none overflow-y-auto scroll-area border-0 bg-transparent \
+                               px-4 pb-1.5 pt-3.5 text-base leading-relaxed text-foreground placeholder:text-muted-foreground/70 \
+                               sm:max-h-[200px] sm:text-sm focus:outline-none focus-visible:outline-none"
+                        placeholder=move || {
+                            if dragging.get() {
+                                "Drop images to attach…".to_string()
+                            } else if send_disabled.get() {
+                                "Type a message… (choose a model above to send)".to_string()
+                            } else {
+                                let name = character_name.get();
+                                if name.trim().is_empty() {
+                                    "Write your message…".to_string()
+                                } else {
+                                    format!("Message {name}…")
+                                }
+                            }
                         }
                         aria-label="Message"
                         rows="1"
@@ -342,59 +328,116 @@ pub fn ChatInput(
                         on:paste=handle_paste
                     />
 
-                    <Show
-                        when=move || is_streaming.get()
-                        fallback=move || view! {
+                    // Integrated bottom action toolbar inside the composer card.
+                    <div class="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
+                        <div class="flex min-w-0 items-center gap-1">
+                            <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp,image/gif,.heic,.heif"
+                                multiple=true
+                                class="hidden"
+                                node_ref=file_input_ref
+                                on:change=handle_file_select
+                            />
                             <button
                                 type="button"
-                                class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl \
-                                       bg-primary text-primary-foreground shadow-sm transition-all active:scale-95 \
-                                       hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-35 \
-                                       pointer-coarse:h-11 pointer-coarse:w-11"
-                                title="Send message"
-                                aria-label="Send message"
-                                disabled=move || !can_send.get()
-                                on:click=move |_| send_message()
-                            >
-                                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
-                                     fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"
-                                     stroke-linejoin="round" aria-hidden="true">
-                                    <path d="m5 12 7-7 7 7"/>
-                                    <path d="M12 19V5"/>
-                                </svg>
-                            </button>
-                        }
-                    >
-                        <button
-                            type="button"
-                            class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl \
-                                   bg-destructive text-destructive-foreground shadow-sm transition-all active:scale-95 \
-                                   hover:bg-destructive/90 disabled:opacity-65 pointer-coarse:h-11 pointer-coarse:w-11"
-                            title=move || if is_stopping.get() { "Stopping…" } else { "Stop generating" }
-                            aria-label="Stop generating"
-                            disabled=move || is_stopping.get()
-                            on:click=move |_| stop_generation()
-                        >
-                            <Show
-                                when=move || is_stopping.get()
-                                fallback=|| view! {
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
-                                         fill="currentColor" stroke="none" aria-hidden="true">
-                                        <rect x="6" y="6" width="12" height="12" rx="2.5"/>
-                                    </svg>
+                                class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 \
+                                       text-xs font-medium text-muted-foreground transition-colors \
+                                       hover:bg-accent hover:text-foreground disabled:opacity-45 \
+                                       focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                title="Attach image (or paste / drag & drop)"
+                                aria-label="Attach image"
+                                disabled=move || is_streaming.get()
+                                on:click=move |_| {
+                                    if let Some(input) = file_input_ref.get() {
+                                        input.click();
+                                    }
                                 }
                             >
-                                <svg class="h-4 w-4 animate-spin" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
-                                    <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
+                                <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
+                                     fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                                     stroke-linejoin="round" aria-hidden="true">
+                                    <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
                                 </svg>
-                            </Show>
-                        </button>
-                    </Show>
-                </div>
+                                <span class="hidden sm:inline">"Attach"</span>
+                                <Show when=move || image_count.get() != 0>
+                                    <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground/10 px-1 text-[10px] font-semibold text-foreground">
+                                        {move || image_count.get()}
+                                    </span>
+                                </Show>
+                            </button>
 
-                <p class="mt-1.5 hidden text-center text-[11px] text-muted-foreground/70 sm:block">
-                    "Enter to send · Shift+Enter for new line · Paste or drop images to attach"
-                </p>
+                            <PropsPicker
+                                session_id=session_id
+                                enabled_prop_ids=enabled_prop_ids
+                            />
+                        </div>
+
+                        <div class="flex shrink-0 items-center gap-2">
+                            <span class="hidden select-none text-[11px] text-muted-foreground/55 md:inline">
+                                "Shift+↵ new line"
+                            </span>
+
+                            <Show
+                                when=move || is_streaming.get()
+                                fallback=move || view! {
+                                    <button
+                                        type="button"
+                                        class=move || {
+                                            if can_send.get() {
+                                                "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full \
+                                                 bg-primary text-primary-foreground shadow-sm transition-all \
+                                                 hover:brightness-110 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                            } else {
+                                                "inline-flex h-9 w-9 shrink-0 cursor-not-allowed items-center justify-center rounded-full \
+                                                 bg-muted text-muted-foreground/60 transition-all"
+                                            }
+                                        }
+                                        title="Send message (Enter)"
+                                        aria-label="Send message"
+                                        disabled=move || !can_send.get()
+                                        on:click=move |_| send_message()
+                                    >
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+                                             fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"
+                                             stroke-linejoin="round" aria-hidden="true">
+                                            <path d="m5 12 7-7 7 7"/>
+                                            <path d="M12 19V5"/>
+                                        </svg>
+                                    </button>
+                                }
+                            >
+                                <button
+                                    type="button"
+                                    class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-destructive/30 \
+                                           bg-destructive/12 px-3 text-xs font-semibold text-destructive shadow-xs transition-all \
+                                           hover:bg-destructive hover:text-destructive-foreground active:scale-95 disabled:opacity-65 \
+                                           focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                    title=move || if is_stopping.get() { "Stopping…" } else { "Stop generating" }
+                                    aria-label="Stop generating"
+                                    disabled=move || is_stopping.get()
+                                    on:click=move |_| stop_generation()
+                                >
+                                    <Show
+                                        when=move || is_stopping.get()
+                                        fallback=|| view! {
+                                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24"
+                                                 fill="currentColor" stroke="none" aria-hidden="true">
+                                                <rect x="4" y="4" width="16" height="16" rx="3"/>
+                                            </svg>
+                                            <span>"Stop"</span>
+                                        }
+                                    >
+                                        <svg class="h-3.5 w-3.5 animate-spin" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                                            <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
+                                        </svg>
+                                        <span>"Stopping"</span>
+                                    </Show>
+                                </button>
+                            </Show>
+                        </div>
+                    </div>
+                </div>
             </div>
         </div>
     }

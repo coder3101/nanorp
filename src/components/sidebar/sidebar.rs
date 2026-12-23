@@ -182,24 +182,37 @@ pub fn Sidebar(
     });
 
     view! {
-        <div class="flex h-full flex-col border-r border-border bg-sidebar">
-            <div class="flex h-14 shrink-0 items-center border-b border-border/80 pl-4 pr-2">
+        <div class="flex h-full flex-col border-r border-border/60 bg-sidebar">
+            <div class="flex h-14 shrink-0 items-center gap-2 border-b border-border/50 pl-4 pr-2.5">
                 <A
                     href="/"
-                    attr:class="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-1 no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    attr:class="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl py-1 no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     on:click=move |_| notify.run(())
                 >
-                    <img src="/logo.png" alt="" class="h-7 w-7 shrink-0 rounded-lg object-cover shadow-xs" />
+                    <img src="/logo.png" alt="" class="h-7 w-7 shrink-0 rounded-lg object-cover shadow-xs ring-1 ring-border/50" />
                     <span class="text-base font-bold tracking-tight text-foreground">"NanoRP"</span>
+                </A>
+                <A
+                    href="/characters"
+                    attr:class="inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full bg-primary px-3 text-xs font-semibold \
+                           text-primary-foreground shadow-xs no-underline transition-all hover:brightness-110 active:scale-95 \
+                           focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    on:click=on_new_chat
+                >
+                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24"
+                         fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M5 12h14M12 5v14"/>
+                    </svg>
+                    "New"
                 </A>
                 {on_close.map(|close| view! {
                     <button
                         type="button"
-                        class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         aria-label="Close menu"
                         on:click=move |_| close.run(())
                     >
-                        <svg xmlns="http://www.w3.org/2000/svg" width="19" height="19" viewBox="0 0 24 24"
+                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
                              fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
                              stroke-linejoin="round" aria-hidden="true">
                             <path d="M18 6 6 18"/>
@@ -209,38 +222,21 @@ pub fn Sidebar(
                 })}
             </div>
 
-            <div class="p-3 pb-2">
-                <A
-                    href="/characters"
-                    attr:class="inline-flex w-full items-center justify-center gap-2 rounded-xl text-sm font-medium \
-                           transition-all active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 \
-                           focus-visible:ring-ring bg-primary text-primary-foreground shadow-sm \
-                           hover:bg-primary/90 min-h-10 px-4 no-underline pointer-coarse:min-h-11"
-                    on:click=on_new_chat
-                >
-                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
-                         fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M5 12h14M12 5v14"/>
-                    </svg>
-                    "New chat"
-                </A>
-            </div>
-
             <Show when=move || show_search.get()>
-                <div class="px-3 pb-2">
+                <div class="px-3 pb-1.5 pt-3">
                     <div class="relative">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24"
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24"
                              fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
                              aria-hidden="true"
-                             class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">
+                             class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground/80">
                             <circle cx="11" cy="11" r="8"/>
                             <path d="m21 21-4.3-4.3"/>
                         </svg>
                         <input
                             type="text"
-                            class="h-9 w-full rounded-xl border border-input/80 bg-background/80 pl-8.5 pr-8 text-sm \
+                            class="h-9 w-full rounded-full border border-border/70 bg-background/75 pl-8.5 pr-8 text-xs \
                                    shadow-xs transition-all placeholder:text-muted-foreground/75 \
-                                   focus-visible:outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+                                   focus-visible:outline-none focus-visible:border-ring focus-visible:bg-background focus-visible:ring-2 focus-visible:ring-ring/20"
                             placeholder="Search chats…"
                             aria-label="Search conversations"
                             prop:value=move || query.get()
@@ -249,12 +245,12 @@ pub fn Sidebar(
                         <Show when=move || !query.get().is_empty()>
                             <button
                                 type="button"
-                                class="absolute right-1.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                                class="absolute right-1.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                                 aria-label="Clear search"
                                 on:click=clear_search
                             >
-                                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24"
-                                     fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24"
+                                     fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"
                                      stroke-linejoin="round" aria-hidden="true">
                                     <path d="M18 6 6 18"/>
                                     <path d="m6 6 12 12"/>
@@ -266,9 +262,9 @@ pub fn Sidebar(
             </Show>
 
             <Show when=move || !chats.get().is_empty()>
-                <div class="px-4 pb-1 pt-1">
-                    <span class="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/80">
-                        {move || if applied_query.get().is_empty() { "Conversations" } else { "Search results" }}
+                <div class="px-4 pb-1 pt-2">
+                    <span class="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/75">
+                        {move || if applied_query.get().is_empty() { "Recent chats" } else { "Search results" }}
                     </span>
                 </div>
             </Show>

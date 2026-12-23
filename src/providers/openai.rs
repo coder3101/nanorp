@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 
 use crate::models::message::LlmMessage;
+use crate::models::prop::{LlmToolCall, LlmToolDef};
 use crate::models::provider::{ConnectionStatus, ModelInfo, ProviderType};
 use crate::models::settings::SamplingParams;
 use crate::providers::buffering::{LineBuffer, SseDecoder};
@@ -74,6 +75,21 @@ struct OpenAiChatRequest {
     max_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<OpenAiResponseFormat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<OpenAiTool>>,
+}
+
+#[derive(Serialize)]
+struct OpenAiTool {
+    r#type: &'static str,
+    function: OpenAiToolFunction,
+}
+
+#[derive(Serialize)]
+struct OpenAiToolFunction {
+    name: String,
+    description: String,
+    parameters: serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -103,7 +119,25 @@ struct OpenAiResponseMessage {
 #[derive(Serialize)]
 struct OpenAiChatMessage {
     role: String,
-    content: OpenAiContent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<OpenAiContent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<OpenAiOutgoingToolCall>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct OpenAiOutgoingToolCall {
+    id: String,
+    r#type: &'static str,
+    function: OpenAiOutgoingToolCallFn,
+}
+
+#[derive(Serialize)]
+struct OpenAiOutgoingToolCallFn {
+    name: String,
+    arguments: String,
 }
 
 #[derive(Serialize)]
@@ -150,13 +184,80 @@ struct OpenAiDelta {
     /// Reasoning models (e.g. DeepSeek) stream their thinking here.
     #[serde(default)]
     reasoning_content: Option<String>,
+    /// Native tool calls streamed incrementally by index.
+    #[serde(default)]
+    tool_calls: Vec<OpenAiStreamToolCallDelta>,
+}
+
+#[derive(Deserialize, Default)]
+struct OpenAiStreamToolCallDelta {
+    #[serde(default)]
+    index: usize,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    function: Option<OpenAiStreamToolCallFnDelta>,
+}
+
+#[derive(Deserialize, Default)]
+struct OpenAiStreamToolCallFnDelta {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    arguments: Option<String>,
+}
+
+#[derive(Default)]
+struct PendingToolCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+fn to_openai_tools(tools: &[LlmToolDef]) -> Option<Vec<OpenAiTool>> {
+    if tools.is_empty() {
+        return None;
+    }
+    Some(
+        tools
+            .iter()
+            .map(|t| OpenAiTool {
+                r#type: "function",
+                function: OpenAiToolFunction {
+                    name: t.name.clone(),
+                    description: t.description.clone(),
+                    parameters: t.parameters.clone(),
+                },
+            })
+            .collect(),
+    )
 }
 
 fn to_openai_message(msg: &LlmMessage) -> OpenAiChatMessage {
-    if msg.images.is_empty() {
-        OpenAiChatMessage {
-            role: msg.role.to_string(),
-            content: OpenAiContent::Text(msg.content.clone()),
+    let tool_calls = if msg.tool_calls.is_empty() {
+        None
+    } else {
+        Some(
+            msg.tool_calls
+                .iter()
+                .map(|call| OpenAiOutgoingToolCall {
+                    id: call.id.clone(),
+                    r#type: "function",
+                    function: OpenAiOutgoingToolCallFn {
+                        name: call.name.clone(),
+                        arguments: serde_json::to_string(&call.arguments)
+                            .unwrap_or_else(|_| "{}".to_string()),
+                    },
+                })
+                .collect(),
+        )
+    };
+
+    let content = if msg.images.is_empty() {
+        if msg.content.is_empty() && tool_calls.is_some() {
+            None
+        } else {
+            Some(OpenAiContent::Text(msg.content.clone()))
         }
     } else {
         let mut parts = vec![OpenAiContentPart::Text {
@@ -170,11 +271,39 @@ fn to_openai_message(msg: &LlmMessage) -> OpenAiChatMessage {
                 },
             });
         }
-        OpenAiChatMessage {
-            role: msg.role.to_string(),
-            content: OpenAiContent::Parts(parts),
-        }
+        Some(OpenAiContent::Parts(parts))
+    };
+
+    OpenAiChatMessage {
+        role: msg.role.to_string(),
+        content,
+        tool_calls,
+        tool_call_id: msg.tool_call_id.clone(),
     }
+}
+
+fn flush_pending_tool_calls(
+    pending: &mut std::collections::BTreeMap<usize, PendingToolCall>,
+) -> Vec<LlmToolCall> {
+    std::mem::take(pending)
+        .into_values()
+        .filter(|tc| !tc.name.is_empty())
+        .enumerate()
+        .map(|(i, tc)| {
+            let id = if tc.id.is_empty() {
+                format!("call_{i}")
+            } else {
+                tc.id
+            };
+            let arguments = serde_json::from_str::<serde_json::Value>(tc.arguments.trim())
+                .unwrap_or_else(|_| serde_json::json!({}));
+            LlmToolCall {
+                id,
+                name: tc.name,
+                arguments,
+            }
+        })
+        .collect()
 }
 
 #[async_trait]
@@ -226,6 +355,7 @@ impl LlmProvider for OpenAiProvider {
         messages: Vec<LlmMessage>,
         model: &str,
         params: &SamplingParams,
+        tools: &[LlmToolDef],
     ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>> {
         let url = self.api_url("v1/chat/completions");
         let body = OpenAiChatRequest {
@@ -236,6 +366,7 @@ impl LlmProvider for OpenAiProvider {
             top_p: params.top_p,
             max_tokens: params.max_tokens,
             response_format: None,
+            tools: to_openai_tools(tools),
         };
 
         let resp = http::start_stream(self.auth(self.client.post(&url).json(&body)))
@@ -258,6 +389,8 @@ impl LlmProvider for OpenAiProvider {
         let byte_stream = resp.bytes_stream();
         let mut lines = LineBuffer::default();
         let mut events = SseDecoder::default();
+        let mut pending_calls: std::collections::BTreeMap<usize, PendingToolCall> =
+            std::collections::BTreeMap::new();
 
         let stream = async_stream::stream! {
             futures::pin_mut!(byte_stream);
@@ -288,6 +421,9 @@ impl LlmProvider for OpenAiProvider {
                 for line in decoded_lines {
                     let Some(data) = events.push_line(&line) else { continue; };
                     if data == "[DONE]" {
+                        for call in flush_pending_tool_calls(&mut pending_calls) {
+                            yield Ok(StreamEvent::ToolCall(call));
+                        }
                         yield Ok(StreamEvent::Done);
                         return;
                     }
@@ -303,13 +439,35 @@ impl LlmProvider for OpenAiProvider {
                                     yield Ok(StreamEvent::Delta(content));
                                 }
                             }
+                            for tc in choice.delta.tool_calls {
+                                let entry = pending_calls.entry(tc.index).or_default();
+                                if let Some(id) = tc.id {
+                                    if !id.is_empty() {
+                                        entry.id = id;
+                                    }
+                                }
+                                if let Some(func) = tc.function {
+                                    if let Some(name) = func.name {
+                                        entry.name.push_str(&name);
+                                    }
+                                    if let Some(args) = func.arguments {
+                                        entry.arguments.push_str(&args);
+                                    }
+                                }
+                            }
                             if choice.finish_reason.is_some() {
+                                for call in flush_pending_tool_calls(&mut pending_calls) {
+                                    yield Ok(StreamEvent::ToolCall(call));
+                                }
                                 yield Ok(StreamEvent::Done);
                                 return;
                             }
                         }
                     }
                 }
+            }
+            for call in flush_pending_tool_calls(&mut pending_calls) {
+                yield Ok(StreamEvent::ToolCall(call));
             }
             yield Ok(StreamEvent::Done);
         };
@@ -334,6 +492,7 @@ impl LlmProvider for OpenAiProvider {
             response_format: Some(OpenAiResponseFormat {
                 r#type: "json_object".to_string(),
             }),
+            tools: None,
         };
 
         let resp = http::send(

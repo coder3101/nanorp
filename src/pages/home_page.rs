@@ -164,6 +164,13 @@ fn HomeContent(
                             ) />
                             {format!("{prov_n} provider{}", if prov_n == 1 { "" } else { "s" })}
                         </A>
+                        <A
+                            href="/props"
+                            attr:class="inline-flex items-center gap-1.5 rounded-full border border-primary/25 bg-primary/8 px-3 py-1 font-medium text-primary no-underline transition-colors hover:bg-primary/14"
+                        >
+                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
+                            "Visual Props"
+                        </A>
                     </div>
                 </Show>
 

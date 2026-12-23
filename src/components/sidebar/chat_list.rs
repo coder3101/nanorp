@@ -350,20 +350,16 @@ fn ChatRow(
             <A
                 href=format!("/chat/{}", session_id)
                 attr:class=move || {
-                    let base = "relative flex min-h-[64px] items-center gap-3 rounded-xl py-2.5 pl-3 pr-10 text-left text-sm transition-colors cursor-pointer no-underline";
+                    let base = "relative flex min-h-[58px] items-center gap-3 rounded-2xl py-2 pl-2.5 pr-9 text-left text-sm transition-all cursor-pointer no-underline";
                     if is_active.get() {
-                        format!("{} bg-accent/90 text-foreground shadow-xs", base)
+                        format!("{} bg-primary/[0.09] text-foreground ring-1 ring-primary/20 shadow-xs", base)
                     } else {
-                        format!("{} hover:bg-accent/55 text-foreground/90", base)
+                        format!("{} hover:bg-accent/60 text-foreground/90", base)
                     }
                 }
                 attr:aria-current=move || is_active.get().then_some("page")
                 on:click=on_click
             >
-                <Show when=move || is_active.get()>
-                    <span class="absolute left-0 top-2.5 bottom-2.5 w-1 rounded-r-full bg-primary" aria-hidden="true" />
-                </Show>
-
                 {match avatar_url.get_value() {
                     Some(url) => view! {
                         <img src=url alt="" class="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-border/60" />
@@ -379,11 +375,11 @@ fn ChatRow(
                 }}
                 <div class="min-w-0 flex-1">
                     <div class="flex items-center justify-between gap-2">
-                        <p class="truncate text-sm font-medium leading-5">{move || title.get()}</p>
+                        <p class="truncate text-[13px] font-semibold leading-5">{move || title.get()}</p>
                         <time
                             datetime=machine_time.get_value()
                             title=full_time.get_value()
-                            class="shrink-0 text-[11px] tabular-nums text-muted-foreground"
+                            class="shrink-0 text-[10px] tabular-nums text-muted-foreground/80"
                         >
                             {time_str.get_value()}
                         </time>
@@ -391,24 +387,24 @@ fn ChatRow(
                     <Show
                         when=move || is_generating.get()
                         fallback=move || view! {
-                            <p class="mt-0.5 truncate text-xs leading-5 text-muted-foreground">
+                            <p class="mt-0.5 truncate text-xs leading-4 text-muted-foreground">
                                 {last_message.get_value()}
                             </p>
                         }
                     >
-                        <p class="mt-0.5 flex items-center gap-1.5 text-xs font-medium leading-5 text-primary" role="status">
+                        <p class="mt-0.5 flex items-center gap-1.5 text-xs font-medium leading-4 text-primary" role="status">
                             <span class="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-2 border-primary/30 border-t-primary" aria-hidden="true"></span>
-                            "Generating reply…"
+                            "Writing…"
                         </p>
                     </Show>
                 </div>
             </A>
 
-            <div class="absolute right-1 top-1/2 -translate-y-1/2">
+            <div class="absolute right-1.5 top-1/2 -translate-y-1/2">
                 <DropdownMenu>
                     <DropdownMenuTrigger
-                        class="flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground opacity-0 transition-all \
-                               hover:bg-background/80 hover:text-foreground focus-visible:opacity-100 group-hover/row:opacity-100 \
+                        class="flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground opacity-0 transition-all \
+                               hover:bg-background/90 hover:text-foreground hover:shadow-xs focus-visible:opacity-100 group-hover/row:opacity-100 \
                                group-focus-within/row:opacity-100 pointer-coarse:opacity-100"
                     >
                         <span class="sr-only">

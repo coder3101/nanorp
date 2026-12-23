@@ -8,6 +8,8 @@ pub mod chat_service;
 pub mod generation;
 pub mod generation_tracker;
 #[cfg(feature = "ssr")]
+pub mod prop_service;
+#[cfg(feature = "ssr")]
 pub mod provider_service;
 #[cfg(feature = "ssr")]
 pub mod settings_service;

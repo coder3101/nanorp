@@ -6,7 +6,7 @@
 
 **A lightweight, self-hosted AI roleplay chat — installable as a PWA.**
 
-Bring your own characters and models. Single Rust binary, embedded SQLite, zero JS runtime.
+Bring your own characters, props, and models. Single Rust binary, embedded SQLite, zero JS runtime.
 
 [![CI](https://github.com/coder3101/nanorp/actions/workflows/ci.yml/badge.svg)](https://github.com/coder3101/nanorp/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/coder3101/nanorp?logo=github&color=22b8cf)](https://github.com/coder3101/nanorp/releases)
@@ -42,11 +42,12 @@ Or with Docker Compose (`docker compose up -d`), then open <http://localhost:300
 
 1. **Settings → Providers** — add [Ollama](https://ollama.com) (URL only) or any OpenAI-compatible API (URL + key).
 2. **Characters** — create one manually or generate one from a short description.
-3. **Chat** — pick a model and start talking (or install NanoRP to your home screen as a PWA).
+3. **Chat** — pick a model, optionally enable **Props** in the header for interactive visual cards/HUDs, and start talking (or install NanoRP to your home screen as a PWA).
 
 ## Features
 
 - **Characters:** Custom name, role, personality, system prompt (`{{char}}` / `{{user}}`), greeting, avatar, AI character generation, duplicate/search, and JSON import/export.
+- **Props (Visual Tool Calling):** Optional per-chat native tool calling (OpenAI-compatible & Ollama) that renders interactive cards, a collapsible single-line live Scene & HUD bar, full-screen visual/haptic effects, and sandboxed SVG-to-canvas drawings right inside the chat. Ships with 7 built-in Props — **Scene Banner**, server-side **Dice Roll** (real RNG with DC & nat 20/1), **Status & HUD** meters, clickable **Story Choices**, **In-World Artifacts** (letters, CRT terminals, dossiers, items), **Stage Effects** (confetti, floating hearts, bloodbath, screen shake, lightning flash, sparks, snow, rain, and mobile vibration), and **Canvas Sketch** (model-drawn animated SVG rendered like a crisp vector GIF with pause/play, lightbox, and PNG export) — plus a `/props` custom builder with live preview, AI generation, and JSON import/export. Models without tool support are detected automatically with one-click **Disable Props & Retry**.
 - **Models & Privacy:** Multiple Ollama and OpenAI-compatible providers, mid-chat model switching, manual model IDs, sampling controls (temperature, top-p, max tokens), and ChaCha20-Poly1305 encrypted API keys at rest. No telemetry or accounts.
 - **Resilient Chat:** Token-by-token streaming with instant stop, automatic live re-attach after page refresh or mobile PWA backgrounding, non-intrusive auto-scroll, collapsible reasoning (`<think>`) blocks, inline message editing + regeneration, drag-and-drop/paste image uploads (up to 5 per turn), Markdown + copy, rename, and Markdown/JSON export.
 - **PWA & UI:** Installable Progressive Web App with offline fallback, light/dark themes with no flash on paint, mobile bottom-sheet dialogs, safe-area support, and accessible keyboard navigation.

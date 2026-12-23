@@ -1,6 +1,7 @@
 //! The `LlmProvider` trait — the contract every LLM backend implements.
 
 use crate::models::message::LlmMessage;
+use crate::models::prop::{LlmToolCall, LlmToolDef};
 use crate::models::provider::{ConnectionStatus, ModelInfo, ProviderType};
 use crate::models::settings::SamplingParams;
 use anyhow::Result;
@@ -18,6 +19,8 @@ pub enum StreamEvent {
     /// OpenAI-compatible `reasoning_content`) — inline `<think>` tags in the
     /// answer text are handled by the UI instead.
     Reasoning(String),
+    /// A native tool invocation emitted by the model.
+    ToolCall(LlmToolCall),
     /// Generation is complete.
     Done,
     /// An error occurred during streaming.
@@ -59,6 +62,7 @@ pub trait LlmProvider: Send + Sync {
         messages: Vec<LlmMessage>,
         model: &str,
         params: &SamplingParams,
+        tools: &[LlmToolDef],
     ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>>;
 
     /// Perform a non-streaming chat completion that returns structured (JSON)

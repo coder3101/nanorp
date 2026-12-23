@@ -105,6 +105,11 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/001_initial_schema.sql"),
     include_str!("../migrations/002_session_list_indexes.sql"),
     include_str!("../migrations/003_message_sequence.sql"),
+    include_str!("../migrations/004_props.sql"),
+    include_str!("../migrations/005_stage_effects_prop.sql"),
+    include_str!("../migrations/006_svg_canvas_prop.sql"),
+    include_str!("../migrations/007_canvas_animation_param.sql"),
+    include_str!("../migrations/008_animated_svg_canvas_prompt.sql"),
 ];
 
 #[cfg(test)]
@@ -228,6 +233,9 @@ mod tests {
             "messages",
             "attachments",
             "settings",
+            "props",
+            "chat_session_props",
+            "message_prop_calls",
         ] {
             let count: i64 = conn
                 .query_row(

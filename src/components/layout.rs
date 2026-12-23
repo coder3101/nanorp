@@ -1,3 +1,4 @@
+use crate::components::chat::stage_effects::{StageEffectBus, StageEffects};
 use crate::components::sidebar::sidebar::Sidebar;
 use crate::components::ui::sheet::{Sheet, SheetSide};
 use leptos::prelude::*;
@@ -19,6 +20,7 @@ pub fn MainLayout() -> impl IntoView {
     let CurrentSession(current_session) = expect_context::<CurrentSession>();
 
     provide_context(SidebarState { open: sidebar_open });
+    provide_context(StageEffectBus::new());
 
     // A resize across the desktop breakpoint must not leave a hidden drawer
     // holding focus or the body's scroll lock.
@@ -53,6 +55,8 @@ pub fn MainLayout() -> impl IntoView {
         let path = location.pathname.get();
         if path.starts_with("/characters") {
             "Characters"
+        } else if path.starts_with("/props") {
+            "Props"
         } else if path.starts_with("/settings") {
             "Settings"
         } else {
@@ -82,19 +86,19 @@ pub fn MainLayout() -> impl IntoView {
                 // Mobile top bar — provides the sidebar toggle and quick action
                 // on every page except chat sessions, whose own header has one.
                 <header class=move || format!(
-                    "{} min-h-14 shrink-0 items-center justify-between gap-2 border-b border-border \
-                     bg-background/90 px-2.5 pt-safe backdrop-blur-md lg:hidden",
+                    "{} min-h-14 shrink-0 items-center justify-between gap-2 border-b border-border/50 \
+                     bg-background/80 px-2.5 pt-safe backdrop-blur-xl lg:hidden",
                     if on_chat_session.get() { "hidden" } else { "flex" }
                 )>
                     <div class="flex min-w-0 items-center gap-2">
                         <button
                             type="button"
-                            class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl \
-                                   text-foreground transition-colors hover:bg-accent"
+                            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full \
+                                   text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                             aria-label="Open menu"
                             on:click=move |_| sidebar_open.set(true)
                         >
-                            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24"
+                            <svg xmlns="http://www.w3.org/2000/svg" width="19" height="19" viewBox="0 0 24 24"
                                  fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
                                  stroke-linejoin="round" aria-hidden="true">
                                 <line x1="4" x2="20" y1="6" y2="6"/>
@@ -109,10 +113,10 @@ pub fn MainLayout() -> impl IntoView {
                     <Show when=move || !on_characters.get()>
                         <A
                             href="/characters"
-                            attr:class="inline-flex h-9 items-center gap-1.5 rounded-xl bg-primary px-3 text-xs font-medium text-primary-foreground shadow-xs no-underline transition-colors hover:bg-primary/90"
+                            attr:class="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-primary px-3.5 text-xs font-semibold text-primary-foreground shadow-xs no-underline transition-all hover:brightness-110 active:scale-95"
                         >
-                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24"
-                                 fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"
+                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24"
+                                 fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"
                                  stroke-linejoin="round" aria-hidden="true">
                                 <path d="M5 12h14M12 5v14"/>
                             </svg>
@@ -125,6 +129,7 @@ pub fn MainLayout() -> impl IntoView {
                     <Outlet />
                 </main>
             </div>
+            <StageEffects />
         </div>
     }
 }
