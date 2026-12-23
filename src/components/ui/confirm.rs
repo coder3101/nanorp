@@ -6,6 +6,7 @@ use crate::components::ui::classes::{BTN_DESTRUCTIVE, BTN_OUTLINE, BTN_PRIMARY};
 use crate::components::ui::modal::Modal;
 use leptos::callback::Callable;
 use leptos::prelude::*;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct ConfirmRequest {
@@ -14,7 +15,12 @@ pub struct ConfirmRequest {
     pub confirm_label: String,
     pub cancel_label: String,
     pub destructive: bool,
-    pub on_confirm: Callback<()>,
+    /// The action to run when confirmed. Stored as a plain `Arc` closure rather
+    /// than a reactive `Callback`: confirmations are frequently opened from
+    /// transient owners (e.g. a dropdown menu item), and a `Callback` created
+    /// there would be disposed with that owner before the user can confirm,
+    /// panicking on `run`. A plain closure has no reactive owner to dispose.
+    pub on_confirm: Arc<dyn Fn() + Send + Sync>,
 }
 
 #[derive(Clone)]
@@ -45,7 +51,7 @@ impl UseConfirm {
             confirm_label: "Discard".to_string(),
             cancel_label: "Keep editing".to_string(),
             destructive: true,
-            on_confirm: Callback::new(move |_| on_confirm()),
+            on_confirm: Arc::new(on_confirm),
         });
     }
 
@@ -63,7 +69,7 @@ impl UseConfirm {
             confirm_label: confirm_label.into(),
             cancel_label: "Cancel".to_string(),
             destructive: true,
-            on_confirm: Callback::new(move |_| on_confirm()),
+            on_confirm: Arc::new(on_confirm),
         });
     }
 }
@@ -110,7 +116,7 @@ pub fn ConfirmDialog() -> impl IntoView {
         >
             {move || ctx.request.get().map(|req| {
                 let destructive = req.destructive;
-                let on_confirm = req.on_confirm;
+                let on_confirm = req.on_confirm.clone();
                 view! {
                     <div class="flex items-start gap-3.5">
                         <div class=format!(
@@ -164,7 +170,7 @@ pub fn ConfirmDialog() -> impl IntoView {
                             )
                             on:click=move |_| {
                                 ctx.request.set(None);
-                                on_confirm.run(());
+                                on_confirm();
                             }
                         >
                             {req.confirm_label}
