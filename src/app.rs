@@ -4,6 +4,7 @@ use crate::components::ui::toast::{ToastProvider, Toaster};
 use crate::pages::characters_page::CharactersPage;
 use crate::pages::chat_page::ChatPage;
 use crate::pages::home_page::HomePage;
+use crate::pages::props_page::PropsPage;
 use crate::pages::settings_page::SettingsPage;
 use crate::services::generation_tracker::GenerationTracker;
 use leptos::prelude::*;
@@ -94,6 +95,7 @@ fn AppRoutes() -> impl IntoView {
                     <Route path=StaticSegment("") view=HomePage/>
                     <Route path=(StaticSegment("chat"), ParamSegment("id")) view=ChatPage/>
                     <Route path=StaticSegment("characters") view=CharactersPage/>
+                    <Route path=StaticSegment("props") view=PropsPage/>
                     <Route path=StaticSegment("settings") view=SettingsPage/>
                 </ParentRoute>
             </Routes>

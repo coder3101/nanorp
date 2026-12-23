@@ -1,6 +1,8 @@
 use crate::components::chat::chat_header::ChatHeader;
 use crate::components::chat::chat_input::ChatInput;
 use crate::components::chat::message_list::MessageList;
+use crate::components::chat::scene_bar::SceneBar;
+use crate::components::chat::stage_effects::use_stage_effects;
 use crate::components::layout::CurrentSession;
 use crate::components::ui::toast::use_toast;
 use crate::models::character::Character;
@@ -12,6 +14,7 @@ use crate::server::chat::{
     edit_user_message, get_active_generation, get_chat_messages, get_chat_session,
     resume_chat_stream, stop_generation as request_stop, stream_chat_reply, stream_regenerate,
 };
+use crate::server::prop::{get_session_prop_ids, set_session_props};
 use crate::server::settings::get_settings;
 use crate::services::generation_tracker::{
     use_generation_tracker, GenerationMeta, GenerationPhase, PendingSubmission,
@@ -26,6 +29,7 @@ struct SessionData {
     character: Option<Character>,
     messages: Vec<Message>,
     active_generation: Option<ActiveGenerationInfo>,
+    enabled_prop_ids: Vec<Uuid>,
 }
 
 async fn load_session(id: Uuid) -> Result<SessionData, String> {
@@ -33,15 +37,17 @@ async fn load_session(id: Uuid) -> Result<SessionData, String> {
     let Some(session) = session else {
         return Err("Session not found".to_string());
     };
-    let (character, messages, active_generation) = futures::join!(
+    let (character, messages, active_generation, prop_ids) = futures::join!(
         get_character(session.character_id),
         get_chat_messages(id),
         get_active_generation(id),
+        get_session_prop_ids(id),
     );
     Ok(SessionData {
         character: character.map_err(|e| e.to_string())?,
         messages: messages.map_err(|e| e.to_string())?,
         active_generation: active_generation.ok().flatten(),
+        enabled_prop_ids: prop_ids.ok().unwrap_or_default(),
     })
 }
 
@@ -79,6 +85,7 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
     let character = RwSignal::new(Option::<Character>::None);
     let selected_provider = RwSignal::new(Option::<Uuid>::None);
     let selected_model = RwSignal::new(Option::<String>::None);
+    let enabled_prop_ids = RwSignal::new(Vec::<Uuid>::new());
     let has_any_provider = RwSignal::new(Option::<bool>::None);
     let load_error = RwSignal::new(Option::<String>::None);
     let history_error = RwSignal::new(Option::<String>::None);
@@ -123,6 +130,12 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
         active_for_session
             .get()
             .map(|active| active.content.get())
+            .unwrap_or_default()
+    });
+    let streaming_props = Signal::derive(move || {
+        active_for_session
+            .get()
+            .map(|active| active.prop_calls.get())
             .unwrap_or_default()
     });
     let finished = Signal::derive(move || tracker.finished.get().get(&sid).cloned());
@@ -187,6 +200,52 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                 tracker_finished.reconcile_submission(sid, &loaded);
             }
         });
+    });
+
+    // Trigger full-screen visual & haptic Stage Effects when newly arriving
+    // streaming Prop calls use the Effect template (without replaying old history).
+    let stage_bus = use_stage_effects();
+    let played_effects = StoredValue::new(std::collections::HashSet::<Uuid>::new());
+    Effect::new(move |_| {
+        let live_calls = streaming_props.get();
+        let Some(bus) = stage_bus else {
+            return;
+        };
+        for call in live_calls {
+            if call.style.template != crate::models::prop::PropTemplate::Effect {
+                continue;
+            }
+            let mut is_new = false;
+            played_effects.update_value(|seen| {
+                is_new = seen.insert(call.id);
+            });
+            if is_new {
+                let effect = call
+                    .arguments
+                    .get("effect")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| call.result.get("effect").and_then(|v| v.as_str()))
+                    .unwrap_or("confetti");
+                let intensity = call
+                    .arguments
+                    .get("intensity")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| call.result.get("intensity").and_then(|v| v.as_str()))
+                    .unwrap_or("medium");
+                let vibrate = call
+                    .arguments
+                    .get("vibrate")
+                    .and_then(|v| v.as_bool())
+                    .or_else(|| call.result.get("vibrate").and_then(|v| v.as_bool()))
+                    .unwrap_or_else(|| {
+                        matches!(
+                            effect.to_lowercase().as_str(),
+                            "vibrate" | "bloodbath" | "shake"
+                        )
+                    });
+                bus.trigger(effect, intensity, vibrate);
+            }
+        }
     });
 
     // Reload persisted history whenever this session transitions from
@@ -320,6 +379,7 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
             }
             character.set(data.character.clone());
             messages.set(data.messages.clone());
+            enabled_prop_ids.set(data.enabled_prop_ids.clone());
 
             // If the page was refreshed (or opened in a second tab) while the
             // server is still generating a reply for this session, re-attach
@@ -406,6 +466,7 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                     role: MessageRole::User,
                     content: content.clone(),
                     attachments: optimistic_attachments,
+                    prop_calls: Vec::new(),
                     model_used: None,
                     provider_id: None,
                     created_at: now,
@@ -537,6 +598,7 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                 role: MessageRole::Assistant,
                 content: String::new(),
                 attachments: Vec::new(),
+                prop_calls: Vec::new(),
                 model_used: active_generation
                     .model
                     .clone()
@@ -554,6 +616,28 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
     let can_retry_regen = Signal::derive(move || {
         messages.with(|list| list.last().is_some_and(|msg| msg.role == MessageRole::User))
     });
+
+    let select_choice = Callback::new(move |choice: String| {
+        send_message.run((choice, Vec::new()));
+    });
+
+    let disable_props_and_retry = {
+        let toast = toast.clone();
+        Callback::new(move |_: ()| {
+            let toast = toast.clone();
+            leptos::task::spawn_local(async move {
+                match set_session_props(sid, Vec::new()).await {
+                    Ok(_) => {
+                        enabled_prop_ids.set(Vec::new());
+                        start_regeneration.run(());
+                    }
+                    Err(e) => {
+                        toast.error(format!("Couldn't disable Props: {e}"));
+                    }
+                }
+            });
+        })
+    };
 
     view! {
         <Show
@@ -585,12 +669,19 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
         >
             <div class="flex h-full min-h-0 flex-col bg-background">
                 <ChatHeader
+                    session_id=sid
                     character=Signal::derive(move || character.get())
                     selected_provider=selected_provider
                     selected_model=selected_model
+                    enabled_prop_ids=enabled_prop_ids
                     preferred_model=preferred_model
                     is_generating=is_generating
                     has_any_provider=has_any_provider
+                />
+
+                <SceneBar
+                    messages=display_messages
+                    streaming_props=streaming_props
                 />
 
                 <MessageList
@@ -600,12 +691,14 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                     character_avatar=Signal::derive(move || character.get().and_then(|c| c.avatar_path))
                     streaming_msg_id=streaming_msg_id
                     streaming_content=streaming_content
+                    streaming_props=streaming_props
                     render_thinking=render_thinking
                     loading=loading
                     actions_disabled=is_generating
                     force_scroll_rev=force_scroll_rev.into()
                     on_edit=edit_message
                     on_regenerate=regenerate
+                    on_select_choice=Some(select_choice)
                 />
 
                 // Helpful guidance when no providers are configured yet.
@@ -644,6 +737,7 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                     {move || finished.get().map(|result| {
                         let failed = result.receipt.outcome == GenerationOutcome::Failed;
                         let stopped = result.receipt.outcome == GenerationOutcome::Stopped;
+                        let tools_unsupported = result.receipt.tools_unsupported;
                         let message = if failed {
                             result.receipt.error.unwrap_or_else(|| "Generation failed.".to_string())
                         } else if stopped {
@@ -670,7 +764,16 @@ fn ChatSession(session_id: Uuid) -> impl IntoView {
                                 >
                                     <div class="mx-auto flex max-w-3xl items-center gap-2">
                                         <span class="min-w-0 flex-1 break-words py-1 font-medium">{message.clone()}</span>
-                                        <Show when=move || failed && can_retry_regen.get()>
+                                        <Show when=move || failed && tools_unsupported && can_retry_regen.get()>
+                                            <button
+                                                type="button"
+                                                class="min-h-8 shrink-0 rounded-lg bg-primary px-3 font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
+                                                on:click=move |_| disable_props_and_retry.run(())
+                                            >
+                                                "Disable Props & Retry"
+                                            </button>
+                                        </Show>
+                                        <Show when=move || failed && !tools_unsupported && can_retry_regen.get()>
                                             <button
                                                 type="button"
                                                 class="min-h-8 shrink-0 rounded-lg border border-destructive/30 bg-background px-3 font-medium text-foreground transition-colors hover:bg-accent"
@@ -720,6 +823,7 @@ mod tests {
             role: MessageRole::User,
             content: content.to_string(),
             attachments: Vec::new(),
+            prop_calls: Vec::new(),
             model_used: None,
             provider_id: None,
             created_at: chrono::Utc::now(),

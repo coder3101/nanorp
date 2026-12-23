@@ -189,11 +189,17 @@ character or lesson, incorporate it):\n\n{description}"
             role: MessageRole::System,
             content: system_prompt.to_string(),
             images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
         },
         LlmMessage {
             role: MessageRole::User,
             content: user_prompt,
             images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
         },
     ];
 

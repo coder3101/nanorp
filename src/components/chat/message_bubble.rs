@@ -1,6 +1,8 @@
 use crate::components::avatar::{gradient as avatar_gradient, initial};
+use crate::components::chat::prop_card::PropCard;
 use crate::components::ui::confirm::use_confirm;
 use crate::models::message::{Attachment, EditPayload, ImageUpload, Message, MessageRole};
+use crate::models::prop::{PropCall, PropTemplate};
 use leptos::callback::Callable;
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsCast;
@@ -158,6 +160,13 @@ pub fn MessageBubble(
     #[prop(into)] character_avatar: Signal<Option<String>>,
     #[prop(optional)] is_streaming: Signal<bool>,
     #[prop(optional)] streaming_content: Signal<String>,
+    /// Live Prop cards emitted by the model while this assistant turn is streaming.
+    #[prop(optional)]
+    streaming_props: Signal<Vec<PropCall>>,
+    /// True when this message is the latest message in the conversation (used to
+    /// enable clickable story choices only on the current turn).
+    #[prop(optional, into)]
+    is_latest: Signal<bool>,
     /// Whether to render the model's reasoning block.
     #[prop(into)]
     render_thinking: Signal<bool>,
@@ -174,10 +183,14 @@ pub fn MessageBubble(
     on_edit: Option<Callback<EditPayload>>,
     /// Called with the latest eligible assistant message id to regenerate it.
     on_regenerate: Option<Callback<Uuid>>,
+    /// Called when the user clicks an interactive Choice Prop button.
+    #[prop(default = None)]
+    on_select_choice: Option<Callback<String>>,
 ) -> impl IntoView {
     let is_user = message.role == MessageRole::User;
     let content = message.content.clone();
     let attachments = message.attachments.clone();
+    let persisted_props = StoredValue::new(message.prop_calls.clone());
     let model_used = message.model_used.clone();
     let time = StoredValue::new(format_time(&message.created_at));
     let msg_id = message.id;
@@ -492,6 +505,36 @@ pub fn MessageBubble(
             Signal::derive(move || is_streaming.get() && parsed.with(|p| p.reasoning_open));
         let copy_text = Signal::derive(move || parsed.with(|p| p.answer.clone()));
         let has_answer = Signal::derive(move || parsed.with(|p| !p.answer.is_empty()));
+        let all_props = Signal::derive(move || {
+            if is_streaming.get() {
+                streaming_props.get()
+            } else {
+                persisted_props.get_value()
+            }
+        });
+        let lead_props = Signal::derive(move || {
+            all_props
+                .get()
+                .into_iter()
+                .filter(|p| p.style.template != PropTemplate::Choices)
+                .collect::<Vec<_>>()
+        });
+        let choice_props = Signal::derive(move || {
+            all_props
+                .get()
+                .into_iter()
+                .filter(|p| p.style.template == PropTemplate::Choices)
+                .collect::<Vec<_>>()
+        });
+        let choices_interactive =
+            Signal::derive(move || is_latest.get() && !is_streaming.get() && can_edit.get());
+        let show_text_card = Signal::derive(move || {
+            has_answer.get()
+                || has_reasoning.get()
+                || is_streaming.get()
+                || has_attachments
+                || all_props.with(|p| p.is_empty())
+        });
 
         let avatar = move || {
             let name = character_name.get();
@@ -531,52 +574,84 @@ pub fn MessageBubble(
                         </span>
                     </Show>
 
-                    <div class="w-full rounded-2xl rounded-tl-sm border border-border/80 bg-card px-3.5 py-2.5 text-card-foreground shadow-xs sm:px-4 sm:py-3">
-                        <ImageGrid attachments=attachments is_user=false has_text=true />
+                    // Visual Props (Scene, Dice, Status, Artifact, Custom cards)
+                    <Show when=move || !lead_props.with(|p| p.is_empty())>
+                        <div class="mb-2 flex w-full flex-col gap-2">
+                            <For
+                                each=move || lead_props.get()
+                                key=|call| call.id
+                                let:call
+                            >
+                                <PropCard call=call />
+                            </For>
+                        </div>
+                    </Show>
 
-                        // Reasoning ("thinking") block — mounted once when reasoning
-                        // appears so streaming tokens never remount/flicker it.
-                        <Show when=move || has_reasoning.get()>
-                            <ThinkingBlock
-                                text=reasoning_text
-                                streaming=reasoning_streaming
-                            />
-                        </Show>
+                    <Show when=move || show_text_card.get()>
+                        <div class="w-full rounded-2xl rounded-tl-sm border border-border/80 bg-card px-3.5 py-2.5 text-card-foreground shadow-xs sm:px-4 sm:py-3">
+                            <ImageGrid attachments=attachments.clone() is_user=false has_text=true />
 
-                        // The visible answer, rendered from markdown.
-                        <Show when=move || has_answer.get() || (!is_streaming.get() && !has_attachments)>
-                            <div
-                                class="prose max-w-none break-words text-[15px] sm:text-sm"
-                                inner_html=move || parsed.with(|p| crate::markdown::render_markdown(&p.answer))
-                            ></div>
-                        </Show>
+                            // Reasoning ("thinking") block — mounted once when reasoning
+                            // appears so streaming tokens never remount/flicker it.
+                            <Show when=move || has_reasoning.get()>
+                                <ThinkingBlock
+                                    text=reasoning_text
+                                    streaming=reasoning_streaming
+                                />
+                            </Show>
 
-                        // Streaming indicator: subtle pulsing bar after text, or
-                        // bouncing dots while waiting for the first visible token.
-                        {move || {
-                            if !is_streaming.get() {
-                                return None;
-                            }
-                            let (has_r, r_open, ans_non_empty) = parsed.with(|p| {
-                                (p.reasoning.is_some(), p.reasoning_open, !p.answer.is_empty())
-                            });
-                            if ans_non_empty {
-                                return Some(view! {
-                                    <span class="mt-1 inline-flex items-center gap-1.5 text-[11px] text-primary/80" aria-hidden="true">
-                                        <span class="inline-block h-2 w-2 animate-pulse rounded-full bg-primary" />
-                                    </span>
-                                }.into_any());
-                            }
-                            if has_r && render_thinking.get() {
-                                return None;
-                            }
-                            Some(if r_open {
-                                view! { <StreamingDots label="Thinking" /> }.into_any()
-                            } else {
-                                view! { <StreamingDots /> }.into_any()
-                            })
-                        }}
-                    </div>
+                            // The visible answer, rendered from markdown.
+                            <Show when=move || has_answer.get() || (!is_streaming.get() && !has_attachments && all_props.with(|p| p.is_empty()))>
+                                <div
+                                    class="prose max-w-none break-words text-[15px] sm:text-sm"
+                                    inner_html=move || parsed.with(|p| crate::markdown::render_markdown(&p.answer))
+                                ></div>
+                            </Show>
+
+                            // Streaming indicator: subtle pulsing bar after text, or
+                            // bouncing dots while waiting for the first visible token.
+                            {move || {
+                                if !is_streaming.get() {
+                                    return None;
+                                }
+                                let (has_r, r_open, ans_non_empty) = parsed.with(|p| {
+                                    (p.reasoning.is_some(), p.reasoning_open, !p.answer.is_empty())
+                                });
+                                if ans_non_empty {
+                                    return Some(view! {
+                                        <span class="mt-1 inline-flex items-center gap-1.5 text-[11px] text-primary/80" aria-hidden="true">
+                                            <span class="inline-block h-2 w-2 animate-pulse rounded-full bg-primary" />
+                                        </span>
+                                    }.into_any());
+                                }
+                                if has_r && render_thinking.get() {
+                                    return None;
+                                }
+                                Some(if r_open {
+                                    view! { <StreamingDots label="Thinking" /> }.into_any()
+                                } else {
+                                    view! { <StreamingDots /> }.into_any()
+                                })
+                            }}
+                        </div>
+                    </Show>
+
+                    // Interactive Story Choices appear right underneath the reply
+                    <Show when=move || !choice_props.with(|p| p.is_empty())>
+                        <div class="mt-2 flex w-full flex-col gap-2">
+                            <For
+                                each=move || choice_props.get()
+                                key=|call| call.id
+                                let:call
+                            >
+                                <PropCard
+                                    call=call
+                                    interactive=choices_interactive
+                                    on_select_choice=on_select_choice
+                                />
+                            </For>
+                        </div>
+                    </Show>
 
                     // Meta row: actions + model badge + timestamp (not while streaming).
                     <Show when=move || !is_streaming.get()>

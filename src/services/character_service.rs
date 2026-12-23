@@ -386,6 +386,7 @@ mod tests {
                     content_type: "image/png".to_string(),
                     original_name: None,
                 }],
+                prop_calls: Vec::new(),
                 model_used: None,
                 provider_id: None,
             })

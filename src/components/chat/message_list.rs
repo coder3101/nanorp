@@ -2,6 +2,7 @@ use crate::components::avatar::{gradient as avatar_gradient, initial};
 use crate::components::chat::message_bubble::MessageBubble;
 use crate::components::ui::scroll_area::ScrollArea;
 use crate::models::message::{Message, MessageRole};
+use crate::models::prop::PropCall;
 use leptos::html;
 use leptos::prelude::*;
 use std::hash::{Hash, Hasher};
@@ -73,6 +74,9 @@ fn message_key(message: &Message) -> u64 {
         attachment.id.hash(&mut hash);
         attachment.file_path.hash(&mut hash);
     }
+    for prop in &message.prop_calls {
+        prop.id.hash(&mut hash);
+    }
     hash.finish()
 }
 
@@ -94,6 +98,7 @@ pub fn MessageList(
     #[prop(into)] character_avatar: Signal<Option<String>>,
     #[prop(optional)] streaming_msg_id: Signal<Option<Uuid>>,
     #[prop(optional)] streaming_content: Signal<String>,
+    #[prop(optional)] streaming_props: Signal<Vec<PropCall>>,
     #[prop(into)] render_thinking: Signal<bool>,
     #[prop(optional)] loading: Signal<bool>,
     #[prop(optional)] actions_disabled: Signal<bool>,
@@ -103,6 +108,7 @@ pub fn MessageList(
     force_scroll_rev: Signal<u64>,
     #[prop(optional)] on_edit: Option<Callback<crate::models::message::EditPayload>>,
     #[prop(optional)] on_regenerate: Option<Callback<Uuid>>,
+    #[prop(default = None)] on_select_choice: Option<Callback<String>>,
 ) -> impl IntoView {
     let scroll_ref = NodeRef::<html::Div>::new();
     let content_ref = NodeRef::<html::Div>::new();
@@ -119,6 +125,7 @@ pub fn MessageList(
     let raf_scheduled = StoredValue::new(false);
     let last_seen_count = StoredValue::new(0_usize);
     let last_seen_stream_len = StoredValue::new(0_usize);
+    let last_seen_props_len = StoredValue::new(0_usize);
     let was_loading = StoredValue::new(true);
 
     let read_metrics = move || -> Option<ScrollMetrics> {
@@ -224,12 +231,15 @@ pub fn MessageList(
     Effect::new(move |_| {
         let count = messages.with(|m| m.len());
         let stream_len = streaming_content.with(|s| s.len());
+        let props_len = streaming_props.with(|p| p.len());
         let is_loading = loading.get();
 
-        let grew =
-            count > last_seen_count.get_value() || stream_len > last_seen_stream_len.get_value();
+        let grew = count > last_seen_count.get_value()
+            || stream_len > last_seen_stream_len.get_value()
+            || props_len > last_seen_props_len.get_value();
         last_seen_count.set_value(count);
         last_seen_stream_len.set_value(stream_len);
+        last_seen_props_len.set_value(props_len);
 
         if is_loading {
             return;
@@ -394,6 +404,11 @@ pub fn MessageList(
                                                 .unwrap_or(0)
                                         })
                                     });
+                                    let is_latest_sig = Signal::derive(move || {
+                                        messages.with(|list| {
+                                            list.last().is_some_and(|m| m.id == message_id)
+                                        })
+                                    });
                                     view! {
                                         <MessageBubble
                                             message=message.clone()
@@ -401,12 +416,15 @@ pub fn MessageList(
                                             character_avatar=character_avatar
                                             is_streaming=Signal::derive(move || streaming_msg_id.get() == Some(message_id))
                                             streaming_content=streaming_content
+                                            streaming_props=streaming_props
+                                            is_latest=is_latest_sig
                                             render_thinking=render_thinking
                                             can_edit=can_edit_sig
                                             later_message_count=later_count_sig
                                             can_regenerate=can_regen_sig
                                             on_edit=on_edit
                                             on_regenerate=on_regenerate
+                                            on_select_choice=on_select_choice
                                         />
                                     }
                                 }
@@ -472,6 +490,7 @@ mod tests {
             role,
             content: content.to_string(),
             attachments: Vec::new(),
+            prop_calls: Vec::new(),
             model_used: None,
             provider_id: None,
             created_at: Utc::now(),

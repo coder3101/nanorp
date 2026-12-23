@@ -81,6 +81,7 @@ web-sys = { version = "0.3", features = [
     "HtmlImageElement",
     "CanvasRenderingContext2d",
     "Blob",
+    "BlobPropertyBag",
     "Url",
     "TouchList",
     "Touch",

@@ -1,5 +1,6 @@
 use crate::components::avatar::{gradient as avatar_gradient, initial};
 use crate::components::chat::model_selector::ModelSelector;
+use crate::components::chat::props_picker::PropsPicker;
 use crate::components::ui::classes::{BTN_OUTLINE, BTN_PRIMARY};
 use crate::components::ui::modal::Modal;
 use crate::components::ui::toast::use_toast;
@@ -10,9 +11,11 @@ use uuid::Uuid;
 
 #[component]
 pub fn ChatHeader(
+    session_id: Uuid,
     #[prop(into)] character: Signal<Option<Character>>,
     selected_provider: RwSignal<Option<Uuid>>,
     selected_model: RwSignal<Option<String>>,
+    enabled_prop_ids: RwSignal<Vec<Uuid>>,
     #[prop(optional, into)] preferred_model: MaybeProp<String>,
     #[prop(optional)] is_generating: Signal<bool>,
     #[prop(optional)] has_any_provider: Option<RwSignal<Option<bool>>>,
@@ -139,7 +142,11 @@ pub fn ChatHeader(
                 </button>
             </div>
 
-            <div class="flex min-w-0 max-w-[48vw] shrink-0 items-center sm:max-w-none">
+            <div class="flex min-w-0 max-w-[58vw] shrink-0 items-center gap-1 sm:max-w-none sm:gap-2">
+                <PropsPicker
+                    session_id=session_id
+                    enabled_prop_ids=enabled_prop_ids
+                />
                 {match has_any_provider {
                     Some(sig) => view! {
                         <ModelSelector

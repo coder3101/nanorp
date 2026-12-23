@@ -6,8 +6,9 @@
 use crate::components::ui::toast::UseToast;
 use crate::models::message::{
     GenerationOutcome, GenerationReceipt, ImageUpload, Message, MessageRole,
-    GENERATION_TERMINAL_PREFIX,
+    GENERATION_PROP_PREFIX, GENERATION_PROP_SUFFIX, GENERATION_TERMINAL_PREFIX,
 };
+use crate::models::prop::PropCall;
 use futures::StreamExt;
 use leptos::prelude::*;
 use leptos::server_fn::codec::TextStream;
@@ -33,6 +34,7 @@ pub struct GenerationMeta {
 #[derive(Clone)]
 pub struct ActiveGeneration {
     pub content: RwSignal<String>,
+    pub prop_calls: RwSignal<Vec<PropCall>>,
     pub phase: RwSignal<GenerationPhase>,
     pub replacing_response: bool,
     pub model: Option<String>,
@@ -131,6 +133,7 @@ impl GenerationTracker {
         // an empty, frozen bubble.
         let entry = self.owner.with(|| ActiveGeneration {
             content: RwSignal::new(String::new()),
+            prop_calls: RwSignal::new(Vec::new()),
             phase: RwSignal::new(GenerationPhase::Starting),
             replacing_response: meta.replacing_response,
             model: meta.model,
@@ -141,6 +144,7 @@ impl GenerationTracker {
         });
 
         let content = entry.content;
+        let prop_calls = entry.prop_calls;
         let phase = entry.phase;
         let active = self.active;
         let finished = self.finished;
@@ -153,12 +157,13 @@ impl GenerationTracker {
                     // assistant stream, so this is the submission acknowledgement.
                     on_accepted.run(());
                     phase.set(GenerationPhase::Streaming);
-                    consume_stream(stream, content, phase).await
+                    consume_stream(stream, content, prop_calls, phase).await
                 }
                 Err(e) => GenerationReceipt {
                     outcome: GenerationOutcome::Failed,
                     persisted: false,
                     error: Some(e.to_string()),
+                    tools_unsupported: false,
                 },
             };
 
@@ -329,67 +334,108 @@ impl GenerationTracker {
     }
 }
 
-/// Incrementally separates assistant text from the trailing terminal control
-/// frame (`GENERATION_TERMINAL_PREFIX` + JSON receipt), even when HTTP/TCP
-/// coalesces multiple chunks into one or splits the prefix/JSON across chunks.
+/// Incrementally separates assistant text from mid-stream Prop control frames
+/// (`GENERATION_PROP_PREFIX + json + GENERATION_PROP_SUFFIX`) and the trailing
+/// terminal control frame (`GENERATION_TERMINAL_PREFIX + json`), even when
+/// HTTP/TCP coalesces multiple frames into one chunk or splits prefixes/JSON
+/// across arbitrary chunk boundaries.
 #[derive(Default)]
 struct StreamFrameParser {
-    /// Potential partial prefix buffered at the tail of an ordinary text chunk.
-    pending: String,
+    /// Unclassified buffer awaiting completion of a potential prefix or prop frame.
+    buf: String,
     /// Once the terminal prefix is seen, all remaining bytes belong to the
     /// JSON receipt payload.
     terminal_buf: Option<String>,
 }
 
+enum ParsedItem {
+    Text(String),
+    PropJson(String),
+}
+
 impl StreamFrameParser {
-    /// Feed a newly arrived stream chunk. Returns any confirmed assistant text
-    /// that can be rendered immediately.
-    fn push(&mut self, chunk: &str) -> String {
-        if let Some(buf) = self.terminal_buf.as_mut() {
-            buf.push_str(chunk);
-            return String::new();
+    fn push(&mut self, chunk: &str) -> Vec<ParsedItem> {
+        let mut items = Vec::new();
+        if let Some(tbuf) = self.terminal_buf.as_mut() {
+            tbuf.push_str(chunk);
+            return items;
         }
 
-        let mut combined = std::mem::take(&mut self.pending);
-        combined.push_str(chunk);
+        self.buf.push_str(chunk);
 
-        if let Some(pos) = combined.find(GENERATION_TERMINAL_PREFIX) {
-            let visible = combined[..pos].to_string();
-            let rest = combined[pos + GENERATION_TERMINAL_PREFIX.len()..].to_string();
-            self.terminal_buf = Some(rest);
-            return visible;
-        }
+        loop {
+            let term_pos = self.buf.find(GENERATION_TERMINAL_PREFIX);
+            let prop_pos = self.buf.find(GENERATION_PROP_PREFIX);
 
-        // Check whether the tail of `combined` could be the start of
-        // `GENERATION_TERMINAL_PREFIX` (e.g. chunk ended right after `\x1e`
-        // or `\x1e__NANORP_`). Hold only that possible prefix until the next chunk.
-        let prefix_bytes = GENERATION_TERMINAL_PREFIX.as_bytes();
-        let combined_bytes = combined.as_bytes();
-        let max_overlap = combined_bytes.len().min(prefix_bytes.len() - 1);
-        let mut overlap = 0;
-        for len in (1..=max_overlap).rev() {
-            if combined_bytes[combined_bytes.len() - len..] == prefix_bytes[..len] {
-                overlap = len;
+            let prop_first = match (prop_pos, term_pos) {
+                (Some(p), None) => Some(p),
+                (Some(p), Some(t)) if p < t => Some(p),
+                _ => None,
+            };
+
+            if let Some(p) = prop_first {
+                if p > 0 {
+                    let visible: String = self.buf.drain(..p).collect();
+                    items.push(ParsedItem::Text(visible));
+                }
+                let after_prefix = GENERATION_PROP_PREFIX.len();
+                if let Some(rel_end) = self.buf[after_prefix..].find(GENERATION_PROP_SUFFIX) {
+                    let json_end = after_prefix + rel_end;
+                    let json = self.buf[after_prefix..json_end].to_string();
+                    self.buf
+                        .drain(..json_end + GENERATION_PROP_SUFFIX.len_utf8());
+                    items.push(ParsedItem::PropJson(json));
+                    continue;
+                }
                 break;
             }
+
+            if let Some(t) = term_pos {
+                if t > 0 {
+                    let visible: String = self.buf.drain(..t).collect();
+                    items.push(ParsedItem::Text(visible));
+                }
+                let rest = self.buf[GENERATION_TERMINAL_PREFIX.len()..].to_string();
+                self.buf.clear();
+                self.terminal_buf = Some(rest);
+                break;
+            }
+
+            let hold = max_prefix_overlap(&self.buf, GENERATION_TERMINAL_PREFIX)
+                .max(max_prefix_overlap(&self.buf, GENERATION_PROP_PREFIX));
+            let emit_len = self.buf.len().saturating_sub(hold);
+            if emit_len > 0 {
+                let visible: String = self.buf.drain(..emit_len).collect();
+                items.push(ParsedItem::Text(visible));
+            }
+            break;
         }
 
-        if overlap > 0 {
-            let split = combined.len() - overlap;
-            self.pending = combined.split_off(split);
-        }
-        combined
+        items
     }
 
     /// Finalize at end-of-stream. Returns `(remaining_visible_text, optional_terminal_json)`.
     fn finish(self) -> (String, Option<String>) {
-        (self.pending, self.terminal_buf)
+        (self.buf, self.terminal_buf)
     }
+}
+
+fn max_prefix_overlap(haystack: &str, prefix: &str) -> usize {
+    let hb = haystack.as_bytes();
+    let pb = prefix.as_bytes();
+    let max_len = hb.len().min(pb.len().saturating_sub(1));
+    for len in (1..=max_len).rev() {
+        if hb[hb.len() - len..] == pb[..len] {
+            return len;
+        }
+    }
+    0
 }
 
 async fn consume_stream(
     stream: TextStream,
     content: RwSignal<String>,
+    prop_calls: RwSignal<Vec<PropCall>>,
     phase: RwSignal<GenerationPhase>,
 ) -> GenerationReceipt {
     let mut stream = stream.into_inner();
@@ -399,9 +445,22 @@ async fn consume_stream(
     while let Some(chunk) = stream.next().await {
         match chunk {
             Ok(text) => {
-                let visible = parser.push(&text);
-                if !visible.is_empty() {
-                    content.update(|s| s.push_str(&visible));
+                for item in parser.push(&text) {
+                    match item {
+                        ParsedItem::Text(visible) if !visible.is_empty() => {
+                            content.update(|s| s.push_str(&visible));
+                        }
+                        ParsedItem::PropJson(json) => {
+                            if let Ok(call) = serde_json::from_str::<PropCall>(&json) {
+                                prop_calls.update(|list| {
+                                    if !list.iter().any(|existing| existing.id == call.id) {
+                                        list.push(call);
+                                    }
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
             Err(e) => {
@@ -421,6 +480,7 @@ async fn consume_stream(
             outcome: GenerationOutcome::Failed,
             persisted: false,
             error: Some(error),
+            tools_unsupported: false,
         };
     }
 
@@ -431,6 +491,7 @@ async fn consume_stream(
                 outcome: GenerationOutcome::Failed,
                 persisted: false,
                 error: Some("Invalid generation status from server".to_string()),
+                tools_unsupported: false,
             },
         };
     }
@@ -445,6 +506,7 @@ async fn consume_stream(
         },
         persisted: true,
         error: None,
+        tools_unsupported: false,
     }
 }
 
@@ -463,6 +525,7 @@ mod tests {
             role: MessageRole::User,
             content: content.to_string(),
             attachments: Vec::new(),
+            prop_calls: Vec::new(),
             model_used: None,
             provider_id: None,
             created_at: chrono::Utc::now(),
@@ -507,36 +570,83 @@ mod tests {
     #[test]
     fn frame_parser_handles_coalesced_and_split_terminal_frames() {
         let json = r#"{"outcome":"completed","persisted":true,"error":null}"#;
-        let frame = format!("{GENERATION_TERMINAL_PREFIX}{json}");
+        let prop_json = r#"{"prop_slug":"roll_dice"}"#;
+        let prop_frame = format!("{GENERATION_PROP_PREFIX}{prop_json}{GENERATION_PROP_SUFFIX}");
+        let term_frame = format!("{GENERATION_TERMINAL_PREFIX}{json}");
 
-        // Coalesced text + terminal frame in one TCP chunk.
+        let collect = |items: Vec<ParsedItem>, out: &mut String, props: &mut Vec<String>| {
+            for item in items {
+                match item {
+                    ParsedItem::Text(t) => out.push_str(&t),
+                    ParsedItem::PropJson(p) => props.push(p),
+                }
+            }
+        };
+
+        // Coalesced text + prop frame + more text + terminal frame in one TCP chunk.
         let mut p1 = StreamFrameParser::default();
-        let vis = p1.push(&format!("Hello world!{frame}"));
+        let mut out1 = String::new();
+        let mut props1 = Vec::new();
+        collect(
+            p1.push(&format!(
+                "Rolling... {prop_frame}You rolled a 20!{term_frame}"
+            )),
+            &mut out1,
+            &mut props1,
+        );
         let (tail, term) = p1.finish();
-        assert_eq!(vis, "Hello world!");
-        assert!(tail.is_empty());
+        out1.push_str(&tail);
+        assert_eq!(out1, "Rolling... You rolled a 20!");
+        assert_eq!(props1, vec![prop_json.to_string()]);
         assert_eq!(term.as_deref(), Some(json));
 
-        // Prefix and JSON both split across chunk boundaries.
+        // Both prop and terminal prefixes split across chunk boundaries.
         let mut p2 = StreamFrameParser::default();
-        let split_prefix = &GENERATION_TERMINAL_PREFIX[..8];
-        let rest_prefix = &GENERATION_TERMINAL_PREFIX[8..];
-        let mut out = String::new();
-        out.push_str(&p2.push(&format!("Hi {split_prefix}")));
-        out.push_str(&p2.push(&format!("{rest_prefix}{}", &json[..15])));
-        out.push_str(&p2.push(&json[15..]));
-        let (tail, term) = p2.finish();
-        out.push_str(&tail);
-        assert_eq!(out, "Hi ");
-        assert_eq!(term.as_deref(), Some(json));
+        let mut out2 = String::new();
+        let mut props2 = Vec::new();
+        collect(
+            p2.push(&format!("Hi {}", &GENERATION_PROP_PREFIX[..6])),
+            &mut out2,
+            &mut props2,
+        );
+        collect(
+            p2.push(&format!(
+                "{}{}{}",
+                &GENERATION_PROP_PREFIX[6..],
+                &prop_json[..10],
+                &prop_json[10..]
+            )),
+            &mut out2,
+            &mut props2,
+        );
+        collect(
+            p2.push(&format!(
+                "{GENERATION_PROP_SUFFIX} done{}",
+                &GENERATION_TERMINAL_PREFIX[..8]
+            )),
+            &mut out2,
+            &mut props2,
+        );
+        collect(
+            p2.push(&format!("{}{}", &GENERATION_TERMINAL_PREFIX[8..], json)),
+            &mut out2,
+            &mut props2,
+        );
+        let (tail2, term2) = p2.finish();
+        out2.push_str(&tail2);
+        assert_eq!(out2, "Hi  done");
+        assert_eq!(props2, vec![prop_json.to_string()]);
+        assert_eq!(term2.as_deref(), Some(json));
 
         // False-alarm control prefix character followed by normal text.
         let mut p3 = StreamFrameParser::default();
         let mut out3 = String::new();
-        out3.push_str(&p3.push("foo\x1e__NOPE"));
+        let mut props3 = Vec::new();
+        collect(p3.push("foo\x1e__NOPE"), &mut out3, &mut props3);
         let (tail3, term3) = p3.finish();
         out3.push_str(&tail3);
         assert_eq!(out3, "foo\x1e__NOPE");
+        assert!(props3.is_empty());
         assert!(term3.is_none());
     }
 }

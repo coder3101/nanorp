@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 
 use crate::models::message::LlmMessage;
+use crate::models::prop::{LlmToolCall, LlmToolDef};
 use crate::models::provider::{ConnectionStatus, ModelInfo, ProviderType};
 use crate::models::settings::SamplingParams;
 use crate::providers::buffering::LineBuffer;
@@ -53,6 +54,21 @@ struct OllamaChatRequest {
     /// JSON mode: when Some, Ollama is asked to reply with a single JSON value.
     #[serde(skip_serializing_if = "Option::is_none")]
     format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<OllamaTool>>,
+}
+
+#[derive(Serialize)]
+struct OllamaTool {
+    r#type: &'static str,
+    function: OllamaToolFunction,
+}
+
+#[derive(Serialize)]
+struct OllamaToolFunction {
+    name: String,
+    description: String,
+    parameters: serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -69,6 +85,24 @@ struct OllamaChatMessage {
     content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     images: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<OllamaToolCall>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct OllamaToolCall {
+    #[serde(default)]
+    id: Option<String>,
+    function: OllamaToolCallFn,
+}
+
+#[derive(Serialize, Deserialize)]
+struct OllamaToolCallFn {
+    name: String,
+    #[serde(default)]
+    arguments: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +131,28 @@ struct OllamaChunkMessage {
     /// Present on reasoning models (e.g. when the request enables thinking).
     #[serde(default)]
     thinking: Option<String>,
+    /// Native tool invocations emitted by tool-capable Ollama models.
+    #[serde(default)]
+    tool_calls: Vec<OllamaToolCall>,
+}
+
+fn to_ollama_tools(tools: &[LlmToolDef]) -> Option<Vec<OllamaTool>> {
+    if tools.is_empty() {
+        return None;
+    }
+    Some(
+        tools
+            .iter()
+            .map(|t| OllamaTool {
+                r#type: "function",
+                function: OllamaToolFunction {
+                    name: t.name.clone(),
+                    description: t.description.clone(),
+                    parameters: t.parameters.clone(),
+                },
+            })
+            .collect(),
+    )
 }
 
 fn to_ollama_message(msg: &LlmMessage) -> OllamaChatMessage {
@@ -108,7 +164,49 @@ fn to_ollama_message(msg: &LlmMessage) -> OllamaChatMessage {
         } else {
             Some(msg.images.iter().map(|i| i.base64_data.clone()).collect())
         },
+        tool_calls: if msg.tool_calls.is_empty() {
+            None
+        } else {
+            Some(
+                msg.tool_calls
+                    .iter()
+                    .map(|tc| OllamaToolCall {
+                        id: Some(tc.id.clone()),
+                        function: OllamaToolCallFn {
+                            name: tc.name.clone(),
+                            arguments: tc.arguments.clone(),
+                        },
+                    })
+                    .collect(),
+            )
+        },
+        tool_name: msg.tool_name.clone(),
     }
+}
+
+fn convert_ollama_tool_calls(calls: Vec<OllamaToolCall>, counter: &mut usize) -> Vec<LlmToolCall> {
+    calls
+        .into_iter()
+        .filter(|c| !c.function.name.is_empty())
+        .map(|c| {
+            let id = c.id.filter(|s| !s.is_empty()).unwrap_or_else(|| {
+                let idx = *counter;
+                *counter += 1;
+                format!("ollama_call_{idx}")
+            });
+            let arguments = match c.function.arguments {
+                serde_json::Value::String(s) => {
+                    serde_json::from_str(&s).unwrap_or_else(|_| serde_json::json!({}))
+                }
+                other => other,
+            };
+            LlmToolCall {
+                id,
+                name: c.function.name,
+                arguments,
+            }
+        })
+        .collect()
 }
 
 #[async_trait]
@@ -143,6 +241,7 @@ impl LlmProvider for OllamaProvider {
         messages: Vec<LlmMessage>,
         model: &str,
         params: &SamplingParams,
+        tools: &[LlmToolDef],
     ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>> {
         let url = format!("{}/api/chat", self.base_url);
         let body = OllamaChatRequest {
@@ -155,6 +254,7 @@ impl LlmProvider for OllamaProvider {
                 num_predict: params.max_tokens,
             },
             format: None,
+            tools: to_ollama_tools(tools),
         };
 
         let resp = http::start_stream(self.client.post(&url).json(&body))
@@ -171,6 +271,7 @@ impl LlmProvider for OllamaProvider {
         // are present so split UTF-8 sequences remain intact.
         let byte_stream = resp.bytes_stream();
         let mut buffer = LineBuffer::default();
+        let mut tool_counter = 0_usize;
 
         let stream = async_stream::stream! {
             futures::pin_mut!(byte_stream);
@@ -218,6 +319,9 @@ impl LlmProvider for OllamaProvider {
                                 if !m.content.is_empty() {
                                     yield Ok(StreamEvent::Delta(m.content));
                                 }
+                                for call in convert_ollama_tool_calls(m.tool_calls, &mut tool_counter) {
+                                    yield Ok(StreamEvent::ToolCall(call));
+                                }
                             }
                             if parsed.done {
                                 yield Ok(StreamEvent::Done);
@@ -246,6 +350,9 @@ impl LlmProvider for OllamaProvider {
                                 }
                                 if !m.content.is_empty() {
                                     yield Ok(StreamEvent::Delta(m.content));
+                                }
+                                for call in convert_ollama_tool_calls(m.tool_calls, &mut tool_counter) {
+                                    yield Ok(StreamEvent::ToolCall(call));
                                 }
                             }
                         }
@@ -284,6 +391,7 @@ impl LlmProvider for OllamaProvider {
                 num_predict: params.max_tokens,
             },
             format: Some("json".to_string()),
+            tools: None,
         };
 
         let resp = http::send(self.client.post(&url).json(&body), JSON_REQUEST_TIMEOUT)

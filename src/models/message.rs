@@ -4,6 +4,7 @@
 //! unresolved; rendering and placeholder resolution happen at display /
 //! prompt-build time. Attachment files live on disk; the DB keeps metadata.
 
+use crate::models::prop::{LlmToolCall, PropCall};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -43,6 +44,12 @@ pub const MAX_CHAT_REQUEST_BODY_BYTES: usize = MAX_TOTAL_IMAGE_BASE64_BYTES + 10
 /// assistant content. The remainder of that item is a JSON `GenerationReceipt`.
 pub const GENERATION_TERMINAL_PREFIX: &str = "\u{1e}nanorp-generation:";
 
+/// Marks a mid-stream Prop invocation control frame (`PREFIX + json + SUFFIX`)
+/// so the UI renders visual prop cards live as the model calls them and
+/// refreshed pages replay them identically from the live buffer.
+pub const GENERATION_PROP_PREFIX: &str = "\u{1e}nanorp-prop:";
+pub const GENERATION_PROP_SUFFIX: char = '\u{1f}';
+
 /// Final outcome of a background generation. `persisted` reports whether the
 /// accumulated assistant reply was saved; blank stopped replies therefore use
 /// `persisted: false` without implying a persistence failure.
@@ -51,6 +58,10 @@ pub struct GenerationReceipt {
     pub outcome: GenerationOutcome,
     pub persisted: bool,
     pub error: Option<String>,
+    /// Set when the failure happened because the selected model/provider
+    /// rejected native tool calling, allowing a one-click "Disable Props & Retry".
+    #[serde(default)]
+    pub tools_unsupported: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +90,8 @@ pub enum MessageRole {
     User,
     /// AI assistant's response
     Assistant,
+    /// Tool execution result fed back to the LLM during a multi-turn tool loop
+    Tool,
 }
 
 impl std::fmt::Display for MessageRole {
@@ -87,6 +100,7 @@ impl std::fmt::Display for MessageRole {
             MessageRole::System => write!(f, "system"),
             MessageRole::User => write!(f, "user"),
             MessageRole::Assistant => write!(f, "assistant"),
+            MessageRole::Tool => write!(f, "tool"),
         }
     }
 }
@@ -98,6 +112,7 @@ impl MessageRole {
             "system" => Some(Self::System),
             "user" => Some(Self::User),
             "assistant" => Some(Self::Assistant),
+            "tool" => Some(Self::Tool),
             _ => None,
         }
     }
@@ -113,6 +128,9 @@ pub struct Message {
     pub content: String,
     /// Image attachments associated with this message (loaded from attachments table)
     pub attachments: Vec<Attachment>,
+    /// Visual Props invoked by the model on this assistant turn
+    #[serde(default)]
+    pub prop_calls: Vec<PropCall>,
     /// The model that generated this message (None for user messages)
     pub model_used: Option<String>,
     /// The provider that generated this message (None for user messages)
@@ -146,6 +164,9 @@ pub struct NewMessage {
     /// Each entry is (base64_data, content_type, original_filename).
     /// Only used for user messages. Empty for assistant messages.
     pub image_attachments: Vec<ImageUpload>,
+    /// Executed visual Props to persist with this assistant message.
+    #[serde(default)]
+    pub prop_calls: Vec<PropCall>,
     pub model_used: Option<String>,
     pub provider_id: Option<Uuid>,
 }
@@ -182,6 +203,15 @@ pub struct LlmMessage {
     /// Each entry is (base64_data, mime_type).
     /// Empty for text-only messages.
     pub images: Vec<LlmImage>,
+    /// Native tool calls issued by the assistant in this turn.
+    #[serde(default)]
+    pub tool_calls: Vec<LlmToolCall>,
+    /// Tool call ID this `MessageRole::Tool` response answers (OpenAI API).
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+    /// Tool name this `MessageRole::Tool` response answers (Ollama API).
+    #[serde(default)]
+    pub tool_name: Option<String>,
 }
 
 /// An image prepared for inclusion in an LLM API request.
@@ -203,6 +233,7 @@ mod tests {
             outcome: GenerationOutcome::Failed,
             persisted: true,
             error: Some("Provider disconnected".to_string()),
+            tools_unsupported: false,
         };
         let frame = format!(
             "{GENERATION_TERMINAL_PREFIX}{}",

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::models::message::MessageRole;
+use crate::models::prop::PropCall;
 
 /// Maximum length of a user-set conversation title, counted in characters.
 pub const MAX_CHAT_TITLE_CHARS: usize = 100;
@@ -89,6 +90,8 @@ pub struct ChatExportMessage {
     pub provider_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub attachments: Vec<ChatExportAttachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prop_calls: Vec<PropCall>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

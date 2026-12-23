@@ -500,3 +500,226 @@
 .prose tbody tr:nth-child(even) {
   background-color: hsl(var(--muted) / 0.25);
 }
+
+/* -----------------------------------------------------------------------------
+ * Stage Effects — GPU-accelerated full-screen visual & haptic Prop overlays.
+ * All overlays are pointer-events: none so chat stays interactive.
+ * -------------------------------------------------------------------------- */
+@keyframes fx-confetti-fall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -8vh, 0) rotate(0deg) scale(0.85);
+  }
+  8% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--fx-drift, 32px), 108vh, 0) rotate(var(--fx-rot, 540deg)) scale(0.95);
+  }
+}
+
+@keyframes fx-heart-rise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8vh, 0) scale(0.5) rotate(0deg);
+  }
+  15% {
+    opacity: 0.95;
+    transform: translate3d(calc(var(--fx-drift, 24px) * 0.35), -18vh, 0) scale(1.08) rotate(-8deg);
+  }
+  55% {
+    opacity: 0.9;
+    transform: translate3d(calc(var(--fx-drift, 24px) * -0.45), -58vh, 0) scale(0.96) rotate(8deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--fx-drift, 24px), -108vh, 0) scale(1.15) rotate(-6deg);
+  }
+}
+
+@keyframes fx-blood-vignette {
+  0% {
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  45% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes fx-blood-drip {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -25%, 0) scaleY(0.35);
+  }
+  14% {
+    opacity: 0.95;
+    transform: translate3d(0, 0, 0) scaleY(0.8);
+  }
+  70% {
+    opacity: 0.85;
+    transform: translate3d(0, 26vh, 0) scaleY(1.25);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 46vh, 0) scaleY(1.35);
+  }
+}
+
+@keyframes fx-blood-splat {
+  0% {
+    opacity: 0;
+    transform: scale(0.25);
+  }
+  12% {
+    opacity: 0.92;
+    transform: scale(1.05);
+  }
+  65% {
+    opacity: 0.72;
+    transform: scale(1) translateY(10px);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.98) translateY(24px);
+  }
+}
+
+@keyframes fx-screen-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  12% { transform: translate3d(-7px, -4px, 0) rotate(-0.4deg); }
+  25% { transform: translate3d(7px, 4px, 0) rotate(0.4deg); }
+  38% { transform: translate3d(-6px, 3px, 0) rotate(-0.3deg); }
+  52% { transform: translate3d(5px, -3px, 0) rotate(0.3deg); }
+  68% { transform: translate3d(-3px, 2px, 0); }
+  84% { transform: translate3d(2px, -1px, 0); }
+}
+
+@keyframes fx-screen-shake-heavy {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  10% { transform: translate3d(-11px, -6px, 0) rotate(-0.8deg); }
+  22% { transform: translate3d(11px, 7px, 0) rotate(0.8deg); }
+  34% { transform: translate3d(-9px, 5px, 0) rotate(-0.6deg); }
+  48% { transform: translate3d(9px, -6px, 0) rotate(0.6deg); }
+  62% { transform: translate3d(-6px, 4px, 0) rotate(-0.3deg); }
+  78% { transform: translate3d(4px, -2px, 0); }
+}
+
+@keyframes fx-flash-strike {
+  0% { opacity: 0; }
+  7% { opacity: 0.9; }
+  16% { opacity: 0.12; }
+  26% { opacity: 0.72; }
+  42% { opacity: 0.08; }
+  100% { opacity: 0; }
+}
+
+@keyframes fx-spark-rise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 4vh, 0) scale(0.4);
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(calc(var(--fx-drift, 36px) * 0.3), -22vh, 0) scale(1.1);
+  }
+  70% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--fx-drift, 36px), -96vh, 0) scale(0.2);
+  }
+}
+
+@keyframes fx-snow-fall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -6vh, 0);
+  }
+  12% {
+    opacity: 0.9;
+  }
+  85% {
+    opacity: 0.8;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--fx-drift, 40px), 106vh, 0);
+  }
+}
+
+@keyframes fx-rain-fall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -15vh, 0) rotate(14deg);
+  }
+  12% {
+    opacity: 0.75;
+  }
+  88% {
+    opacity: 0.6;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-18vw, 112vh, 0) rotate(14deg);
+  }
+}
+
+@keyframes fx-vibrate-ring {
+  0% {
+    opacity: 0.8;
+    transform: scale(0.25);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.8);
+  }
+}
+
+.fx-confetti {
+  animation: fx-confetti-fall var(--fx-dur, 2.8s) cubic-bezier(0.2, 0.7, 0.3, 1) var(--fx-delay, 0s) forwards;
+}
+.fx-heart {
+  animation: fx-heart-rise var(--fx-dur, 3s) ease-out var(--fx-delay, 0s) forwards;
+}
+.fx-blood-vignette {
+  animation: fx-blood-vignette var(--fx-dur, 3.2s) ease-out forwards;
+}
+.fx-blood-drip {
+  animation: fx-blood-drip var(--fx-dur, 2.9s) cubic-bezier(0.25, 0.1, 0.25, 1) var(--fx-delay, 0s) forwards;
+}
+.fx-blood-splat {
+  animation: fx-blood-splat var(--fx-dur, 3s) ease-out var(--fx-delay, 0s) forwards;
+}
+.fx-flash {
+  animation: fx-flash-strike 1.15s ease-out forwards;
+}
+.fx-spark {
+  animation: fx-spark-rise var(--fx-dur, 2.4s) ease-out var(--fx-delay, 0s) forwards;
+}
+.fx-snow {
+  animation: fx-snow-fall var(--fx-dur, 3.6s) linear var(--fx-delay, 0s) forwards;
+}
+.fx-rain {
+  animation: fx-rain-fall var(--fx-dur, 1.1s) linear var(--fx-delay, 0s) infinite;
+}
+.fx-vibrate-ring {
+  animation: fx-vibrate-ring 1.1s cubic-bezier(0.16, 1, 0.3, 1) var(--fx-delay, 0s) forwards;
+}
+
+body.fx-shake {
+  animation: fx-screen-shake 0.48s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+body.fx-shake-heavy {
+  animation: fx-screen-shake-heavy 0.62s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}

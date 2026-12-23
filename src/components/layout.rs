@@ -1,3 +1,4 @@
+use crate::components::chat::stage_effects::{StageEffectBus, StageEffects};
 use crate::components::sidebar::sidebar::Sidebar;
 use crate::components::ui::sheet::{Sheet, SheetSide};
 use leptos::prelude::*;
@@ -19,6 +20,7 @@ pub fn MainLayout() -> impl IntoView {
     let CurrentSession(current_session) = expect_context::<CurrentSession>();
 
     provide_context(SidebarState { open: sidebar_open });
+    provide_context(StageEffectBus::new());
 
     // A resize across the desktop breakpoint must not leave a hidden drawer
     // holding focus or the body's scroll lock.
@@ -53,6 +55,8 @@ pub fn MainLayout() -> impl IntoView {
         let path = location.pathname.get();
         if path.starts_with("/characters") {
             "Characters"
+        } else if path.starts_with("/props") {
+            "Props"
         } else if path.starts_with("/settings") {
             "Settings"
         } else {
@@ -125,6 +129,7 @@ pub fn MainLayout() -> impl IntoView {
                     <Outlet />
                 </main>
             </div>
+            <StageEffects />
         </div>
     }
 }
