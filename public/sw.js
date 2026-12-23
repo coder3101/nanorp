@@ -1,7 +1,7 @@
 // NanoRP Service Worker — enables PWA installability, fast static asset loads,
 // and a clean offline notice without ever interfering with live /api streams.
 
-const CACHE_NAME = "nanorp-static-v1";
+const CACHE_NAME = "nanorp-static-v2";
 const PRECACHE_URLS = [
   "/manifest.webmanifest",
   "/favicon.ico",
